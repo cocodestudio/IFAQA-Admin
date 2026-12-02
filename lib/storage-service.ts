@@ -1,7 +1,7 @@
 import { getFirebaseStorage, isMockFallback } from './firebase';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 
-const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml'];
+const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX_FILE_SIZE = 8 * 1024 * 1024; // 8MB
 
 export function validateImageFile(

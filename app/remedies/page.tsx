@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { HerbalRemedy } from '@/lib/types';
 import {
   getRemedies,
-  getAilments,
+  getAilmentsAsync,
   deleteRemedy,
   updateRemedy,
 } from '@/lib/data-service';
@@ -47,8 +47,11 @@ export default function RemediesListPage() {
   const loadData = async (forceRefresh = false) => {
     setLoading(true);
     try {
-      setCategories(getAilments());
-      const data = await getRemedies({ forceRefresh });
+      const [cats, data] = await Promise.all([
+        getAilmentsAsync(forceRefresh),
+        getRemedies({ forceRefresh }),
+      ]);
+      setCategories(cats);
       setAllRemedies(data);
     } catch (err) {
       console.error('Failed to load remedies:', err);

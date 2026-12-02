@@ -15,10 +15,12 @@ import { ChamferBadge, RuledBadge } from '@/components/ui/ArchitecturalBadge';
 import { DataTable } from '@/components/ui/DataTable';
 import { OrdersRevenueChart } from '@/components/dashboard/OrdersRevenueChart';
 import { DashboardSkeleton } from '@/components/dashboard/DashboardSkeleton';
+import { useAdminAuth } from '@/lib/admin-auth';
 import {
   AlertTriangle,
   Plus,
   RefreshCw,
+  LogOut,
   Eye,
   Package,
   MessageSquareHeart,
@@ -27,6 +29,7 @@ import {
 } from 'lucide-react';
 
 export default function AdminDashboardPage() {
+  const { session, logout } = useAdminAuth();
   const [kpis, setKpis] = useState<DispensaryKPIs | null>(null);
   const [lowStockRemedies, setLowStockRemedies] = useState<HerbalRemedy[]>([]);
   const [recentOrders, setRecentOrders] = useState<CustomerOrder[]>([]);
@@ -49,9 +52,20 @@ export default function AdminDashboardPage() {
       setLowStockRemedies(allRemedies.filter((r) => r.stockQuantity <= 10 || !r.isAvailable));
       setRecentOrders(allOrders.slice(0, 6));
       setTrend(trendData);
-    } catch (err) {
-      console.error('Failed to load dispensary overview:', err);
-      setError('Unable to load dispensary records. Check Firebase connectivity.');
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const errCode = (err as { code?: string })?.code || '';
+      const isPermDenied =
+        errCode === 'permission-denied' ||
+        /missing or insufficient permissions/i.test(errMsg);
+      console.warn('Failed to load dispensary overview:', errMsg);
+      if (isPermDenied) {
+        setError(
+          `Firestore access denied for this account${session?.uid ? ` (UID: ${session.uid})` : ''}. Ensure your Firebase Auth UID exists as a document ID in the Firestore "admins" collection (admins/${session?.uid || '<YOUR_UID>'}).`
+        );
+      } else {
+        setError('Unable to load dispensary records. Check Firebase connectivity.');
+      }
     } finally {
       setLoading(false);
     }
@@ -70,17 +84,27 @@ export default function AdminDashboardPage() {
       <div className="p-6 sm:p-8 rounded-xl border border-red-200 bg-red-50 text-red-900 space-y-4 max-w-xl mx-auto my-8">
         <div className="flex items-center gap-3">
           <AlertTriangle className="w-5 h-5 text-red-700" strokeWidth={1.6} />
-          <h2 className="font-serif text-lg text-red-950">Connection notice</h2>
+          <h2 className="font-serif text-lg text-red-950">Connection & permissions notice</h2>
         </div>
-        <p className="text-sm">{error}</p>
-        <button
-          type="button"
-          onClick={loadData}
-          className="h-9 px-4 rounded-lg bg-red-900 text-white text-xs font-medium hover:bg-red-800 transition-colors inline-flex items-center gap-2"
-        >
-          <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.6} />
-          <span>Retry</span>
-        </button>
+        <p className="text-sm leading-relaxed">{error}</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={loadData}
+            className="h-9 px-4 rounded-lg bg-red-900 text-white text-xs font-medium hover:bg-red-800 transition-colors inline-flex items-center gap-2"
+          >
+            <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.6} />
+            <span>Retry</span>
+          </button>
+          <button
+            type="button"
+            onClick={logout}
+            className="h-9 px-4 rounded-lg border border-red-300 bg-white text-red-900 text-xs font-medium hover:bg-red-100 transition-colors inline-flex items-center gap-2"
+          >
+            <LogOut className="w-3.5 h-3.5" strokeWidth={1.6} />
+            <span>Sign out & re-authenticate</span>
+          </button>
+        </div>
       </div>
     );
   }

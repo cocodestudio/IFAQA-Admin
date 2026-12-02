@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useAdminAuth } from '@/lib/admin-auth';
 import { getDispensaryKPIs } from '@/lib/data-service';
+import { getSavedCustomOptions, persistCustomOption } from '@/lib/ai-remedy-client';
 import { DispensaryKPIs } from '@/lib/types';
 import { FormInput, FormSelect } from '@/components/ui/FormInput';
 import { NotchedBadge } from '@/components/ui/ArchitecturalBadge';
@@ -29,10 +30,17 @@ export default function AdminAccountPage() {
   const [clinicPhone, setClinicPhone] = useState(preferences.clinicPhone);
   const [clinicLocation, setClinicLocation] = useState(preferences.clinicLocation);
   const [defaultCourier, setDefaultCourier] = useState(preferences.defaultCourier);
+  const [customCouriers, setCustomCouriers] = useState<string[]>([]);
+  const [showCustomCourierBox, setShowCustomCourierBox] = useState(false);
+  const [customCourierInput, setCustomCourierInput] = useState('');
   const [lowStockThreshold, setLowStockThreshold] = useState(preferences.lowStockThreshold);
 
   const [savedBanner, setSavedBanner] = useState(false);
   const [kpis, setKpis] = useState<DispensaryKPIs | null>(null);
+
+  useEffect(() => {
+    setCustomCouriers(getSavedCustomOptions('couriers'));
+  }, []);
 
   useEffect(() => {
     if (session?.displayName) setDisplayName(session.displayName);
@@ -182,17 +190,66 @@ export default function AdminAccountPage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormSelect
-              label="Default courier partner"
-              value={defaultCourier}
-              onChange={(e) => setDefaultCourier(e.target.value)}
-            >
-              <option value="Delhivery">Delhivery Express</option>
-              <option value="BlueDart">BlueDart Surface / Air</option>
-              <option value="DTDC">DTDC Courier</option>
-              <option value="India Post">India Post Speed Post</option>
-              <option value="TCS Express">TCS Express</option>
-            </FormSelect>
+            <div className="space-y-2">
+              <FormSelect
+                label="Default courier partner"
+                value={defaultCourier}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__add_custom__') {
+                    setShowCustomCourierBox(true);
+                    return;
+                  }
+                  setShowCustomCourierBox(false);
+                  setDefaultCourier(val);
+                }}
+              >
+                {Array.from(
+                  new Set([
+                    'Delhivery',
+                    'BlueDart',
+                    'DTDC',
+                    'India Post',
+                    'TCS Express',
+                    ...customCouriers,
+                    ...(defaultCourier ? [defaultCourier] : []),
+                  ])
+                ).map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+                <option value="__add_custom__">+ Add custom courier...</option>
+              </FormSelect>
+
+              {showCustomCourierBox && (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="Courier name (e.g. Shiprocket, Xpressbees)"
+                    value={customCourierInput}
+                    onChange={(e) => setCustomCourierInput(e.target.value)}
+                    className="flex-1 px-3 py-2 rounded-lg text-xs bg-white border border-ifaqa-plum/15 text-ifaqa-plum focus:outline-none focus:border-ifaqa-plum"
+                  />
+                  <button
+                    type="button"
+                    disabled={!customCourierInput.trim()}
+                    onClick={() => {
+                      const clean = customCourierInput.trim();
+                      if (!clean) return;
+                      const updated = persistCustomOption('couriers', clean);
+                      setCustomCouriers(updated);
+                      setDefaultCourier(clean);
+                      setCustomCourierInput('');
+                      setShowCustomCourierBox(false);
+                    }}
+                    className="h-8 px-3 rounded-lg bg-ifaqa-plum text-ifaqa-linen text-xs font-medium hover:bg-[#165A45] disabled:opacity-50"
+                  >
+                    Add
+                  </button>
+                </div>
+              )}
+            </div>
 
             <FormInput
               label="Low stock alert threshold"

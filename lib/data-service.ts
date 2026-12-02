@@ -68,6 +68,14 @@ export function invalidateAdminCache(keys?: CacheKey | CacheKey[]): void {
   }
 }
 
+export function pingStorefrontRefresh(): void {
+  if (typeof window === 'undefined') return;
+  const storefrontBase = (process.env.NEXT_PUBLIC_STOREFRONT_URL || '').replace(/\/$/, '');
+  if (storefrontBase) {
+    void fetch(`${storefrontBase}/api/storefront?refresh=1`, { mode: 'no-cors' }).catch(() => {});
+  }
+}
+
 async function cachedFetch<T>(
   key: CacheKey,
   fetcher: () => Promise<T>,
@@ -216,20 +224,14 @@ export async function getRemedies(filter?: {
     async () => {
       const db = getFirestoreDb();
       if (db && !isMockFallback) {
-        try {
-          const snapshot = await getDocs(collection(db, 'remedies'));
-          if (!snapshot.empty) {
-            const list = snapshot.docs.map((d) => ({ ...(d.data() as HerbalRemedy), id: d.id }));
-            list.sort((a, b) => {
-              const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
-              const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
-              return tB - tA || (b.pricePKR || 0) - (a.pricePKR || 0);
-            });
-            return list;
-          }
-        } catch (err) {
-          console.warn('Firestore getRemedies notice; using store fallback:', err);
-        }
+        const snapshot = await getDocs(collection(db, 'remedies'));
+        const list = snapshot.docs.map((d) => ({ ...(d.data() as HerbalRemedy), id: d.id }));
+        list.sort((a, b) => {
+          const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+          const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+          return tB - tA || (b.pricePKR || 0) - (a.pricePKR || 0);
+        });
+        return list;
       }
       return mockStore.getRemedies();
     },
@@ -329,6 +331,11 @@ export async function createRemedy(data: Partial<HerbalRemedy>): Promise<HerbalR
     pricePKR: data.pricePKR!,
     comparePricePKR: data.comparePricePKR,
     priceUSD: data.priceUSD!,
+    freeDelivery: data.freeDelivery !== false && !(typeof data.deliveryChargePKR === 'number' && data.deliveryChargePKR > 0),
+    deliveryChargePKR:
+      data.freeDelivery === true
+        ? 0
+        : Math.max(0, Math.round(Number(data.deliveryChargePKR) || 0)),
     stockQuantity: data.stockQuantity ?? 50,
     isAvailable: data.isAvailable !== false,
     isFeatured: !!data.isFeatured,
@@ -345,6 +352,9 @@ export async function createRemedy(data: Partial<HerbalRemedy>): Promise<HerbalR
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
     await setDoc(doc(db, 'remedies', newRemedy.id), stripUndefined(newRemedy));
+    invalidateAdminCache(['remedies', 'ailments']);
+    pingStorefrontRefresh();
+    return newRemedy;
   }
 
   mockStore.addRemedy(newRemedy);
@@ -366,6 +376,9 @@ export async function updateRemedy(
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
     await setDoc(doc(db, 'remedies', id), merged, { merge: true });
+    invalidateAdminCache(['remedies', 'ailments']);
+    pingStorefrontRefresh();
+    return merged as HerbalRemedy;
   }
 
   invalidateAdminCache(['remedies', 'ailments']);
@@ -398,11 +411,10 @@ export async function deleteRemedy(id: string): Promise<void> {
 
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    try {
-      await deleteDoc(doc(db, 'remedies', id));
-    } catch (err) {
-      console.warn('Firestore deleteDoc failed; deleting from store fallback:', err);
-    }
+    await deleteDoc(doc(db, 'remedies', id));
+    invalidateAdminCache(['remedies', 'ailments']);
+    pingStorefrontRefresh();
+    return;
   }
 
   mockStore.deleteRemedy(id);
@@ -431,6 +443,10 @@ export async function batchDeleteRemedies(ids: string[]): Promise<void> {
 // ==================== AILMENT CATEGORIES SERVICE ====================
 
 export function getAilments(): AilmentCategory[] {
+  const cached = adminCache.get('ailments');
+  if (cached && Array.isArray(cached.data)) {
+    return cached.data as AilmentCategory[];
+  }
   return mockStore.getCategories();
 }
 
@@ -440,15 +456,9 @@ export async function getAilmentsAsync(forceRefresh = false): Promise<AilmentCat
     async () => {
       const db = getFirestoreDb();
       if (db && !isMockFallback) {
-        try {
-          const snap = await getDocs(collection(db, 'ailments'));
-          if (!snap.empty) {
-            const list = snap.docs.map((d) => ({ ...(d.data() as AilmentCategory), id: d.id as any }));
-            return list.sort((a, b) => a.displayOrder - b.displayOrder);
-          }
-        } catch (err) {
-          console.warn('Firestore getAilments failed; using store fallback:', err);
-        }
+        const snap = await getDocs(collection(db, 'ailments'));
+        const list = snap.docs.map((d) => ({ ...(d.data() as AilmentCategory), id: d.id as any }));
+        return list.sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99));
       }
       return mockStore.getCategories();
     },
@@ -486,21 +496,13 @@ export async function createAilment(
 
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    try {
-      await setDoc(doc(db, 'ailments', id), stripUndefined(newCategory));
-    } catch (err) {
-      console.warn('Firestore createAilment failed:', err);
-      throw err;
-    }
+    await setDoc(doc(db, 'ailments', id), stripUndefined(newCategory));
+    invalidateAdminCache('ailments');
+    pingStorefrontRefresh();
+    return newCategory;
   }
 
   invalidateAdminCache('ailments');
-  if (typeof window !== 'undefined') {
-    const storefrontBase = (process.env.NEXT_PUBLIC_STOREFRONT_URL || '').replace(/\/$/, '');
-    if (storefrontBase) {
-      void fetch(`${storefrontBase}/api/storefront?refresh=1`, { mode: 'no-cors' }).catch(() => {});
-    }
-  }
   const existing = mockStore.getCategories();
   if (existing.some((c) => c.id === id)) {
     return mockStore.updateCategory(id, newCategory);
@@ -514,29 +516,40 @@ export async function updateAilment(
 ): Promise<AilmentCategory> {
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    try {
-      await setDoc(
-        doc(db, 'ailments', id),
-        stripUndefined({
-          ...updates,
-          updatedAt: new Date().toISOString(),
-        }),
-        { merge: true }
-      );
-    } catch (err) {
-      console.warn('Firestore updateAilment failed:', err);
-      throw err;
-    }
+    const existing = await getAilmentById(id);
+    const merged: AilmentCategory = {
+      ...existing,
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    };
+    await setDoc(
+      doc(db, 'ailments', id),
+      stripUndefined({
+        ...updates,
+        updatedAt: merged.updatedAt,
+      }),
+      { merge: true }
+    );
+    invalidateAdminCache('ailments');
+    pingStorefrontRefresh();
+    return merged;
   }
 
   invalidateAdminCache('ailments');
-  if (typeof window !== 'undefined') {
-    const storefrontBase = (process.env.NEXT_PUBLIC_STOREFRONT_URL || '').replace(/\/$/, '');
-    if (storefrontBase) {
-      void fetch(`${storefrontBase}/api/storefront?refresh=1`, { mode: 'no-cors' }).catch(() => {});
-    }
-  }
   return mockStore.updateCategory(id, updates);
+}
+
+export async function deleteAilment(id: string): Promise<void> {
+  const db = getFirestoreDb();
+  if (db && !isMockFallback) {
+    await deleteDoc(doc(db, 'ailments', id));
+    invalidateAdminCache(['ailments', 'remedies']);
+    pingStorefrontRefresh();
+    return;
+  }
+
+  mockStore.deleteCategory(id);
+  invalidateAdminCache(['ailments', 'remedies']);
 }
 
 // ==================== BANNERS SERVICE ====================
@@ -547,17 +560,11 @@ export async function getBanners(forceRefresh = false): Promise<PromotionalBanne
     async () => {
       const db = getFirestoreDb();
       if (db && !isMockFallback) {
-        try {
-          const colRef = collection(db, 'banners');
-          const snapshot = await getDocs(colRef);
-          if (!snapshot.empty) {
-            return snapshot.docs
-              .map((d) => ({ ...(d.data() as PromotionalBanner), id: d.id }))
-              .sort((a, b) => (a.priorityOrder ?? 99) - (b.priorityOrder ?? 99));
-          }
-        } catch (err) {
-          console.warn('Firestore getBanners failed; using store fallback:', err);
-        }
+        const colRef = collection(db, 'banners');
+        const snapshot = await getDocs(colRef);
+        return snapshot.docs
+          .map((d) => ({ ...(d.data() as PromotionalBanner), id: d.id }))
+          .sort((a, b) => (a.priorityOrder ?? 99) - (b.priorityOrder ?? 99));
       }
       return mockStore.getBanners();
     },
@@ -613,6 +620,9 @@ export async function createBanner(
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
     await setDoc(doc(db, 'banners', newBanner.id), stripUndefined(newBanner));
+    invalidateAdminCache('banners');
+    pingStorefrontRefresh();
+    return newBanner;
   }
 
   mockStore.addBanner(newBanner);
@@ -635,6 +645,9 @@ export async function updateBanner(
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
     await setDoc(doc(db, 'banners', id), merged, { merge: true });
+    invalidateAdminCache('banners');
+    pingStorefrontRefresh();
+    return merged as PromotionalBanner;
   }
 
   invalidateAdminCache('banners');
@@ -673,11 +686,10 @@ export async function reorderBannersInStore(
 export async function deleteBanner(id: string): Promise<void> {
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    try {
-      await deleteDoc(doc(db, 'banners', id));
-    } catch (err) {
-      console.warn('Firestore deleteBanner failed:', err);
-    }
+    await deleteDoc(doc(db, 'banners', id));
+    invalidateAdminCache('banners');
+    pingStorefrontRefresh();
+    return;
   }
   mockStore.deleteBanner(id);
   invalidateAdminCache('banners');
@@ -695,18 +707,12 @@ export async function getOrders(filter?: {
     async () => {
       const db = getFirestoreDb();
       if (db && !isMockFallback) {
-        try {
-          const snapshot = await getDocs(collection(db, 'orders'));
-          if (!snapshot.empty) {
-            const list = snapshot.docs.map((d) => ({ ...(d.data() as CustomerOrder), id: d.id }));
-            list.sort(
-              (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-            );
-            return list;
-          }
-        } catch (err) {
-          console.warn('Firestore getOrders failed; using store fallback:', err);
-        }
+        const snapshot = await getDocs(collection(db, 'orders'));
+        const list = snapshot.docs.map((d) => ({ ...(d.data() as CustomerOrder), id: d.id }));
+        list.sort(
+          (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+        );
+        return list;
       }
       return mockStore.getOrders();
     },
@@ -780,22 +786,16 @@ export async function updateOrderStatus(
 
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    try {
-      await updateDoc(doc(db, 'orders', order.id), {
-        orderStatus: nextStatus,
-        updatedAt: new Date().toISOString(),
-      });
-    } catch (err) {
-      console.warn('Firestore updateDoc order failed:', err);
-    }
+    await updateDoc(doc(db, 'orders', order.id), {
+      orderStatus: nextStatus,
+      updatedAt: new Date().toISOString(),
+    });
+    invalidateAdminCache(['orders', 'customers']);
+    return { ...order, orderStatus: nextStatus, updatedAt: new Date().toISOString() };
   }
 
   invalidateAdminCache(['orders', 'customers']);
-  try {
-    return mockStore.updateOrder(order.id, { orderStatus: nextStatus });
-  } catch {
-    return { ...order, orderStatus: nextStatus, updatedAt: new Date().toISOString() };
-  }
+  return mockStore.updateOrder(order.id, { orderStatus: nextStatus });
 }
 
 export async function updateOrderPaymentStatus(
@@ -805,22 +805,16 @@ export async function updateOrderPaymentStatus(
   const order = await getOrderById(orderId);
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    try {
-      await updateDoc(doc(db, 'orders', order.id), {
-        paymentStatus,
-        updatedAt: new Date().toISOString(),
-      });
-    } catch (err) {
-      console.warn('Firestore update paymentStatus failed:', err);
-    }
+    await updateDoc(doc(db, 'orders', order.id), {
+      paymentStatus,
+      updatedAt: new Date().toISOString(),
+    });
+    invalidateAdminCache(['orders', 'customers']);
+    return { ...order, paymentStatus, updatedAt: new Date().toISOString() };
   }
 
   invalidateAdminCache(['orders', 'customers']);
-  try {
-    return mockStore.updateOrder(order.id, { paymentStatus });
-  } catch {
-    return { ...order, paymentStatus, updatedAt: new Date().toISOString() };
-  }
+  return mockStore.updateOrder(order.id, { paymentStatus });
 }
 
 export async function updateOrderFulfillment(
@@ -831,20 +825,16 @@ export async function updateOrderFulfillment(
 
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    try {
-      await updateDoc(doc(db, 'orders', order.id), {
-        ...updates,
-        updatedAt: new Date().toISOString(),
-      });
-    } catch (_) {}
+    await updateDoc(doc(db, 'orders', order.id), {
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    });
+    invalidateAdminCache('orders');
+    return { ...order, ...updates, updatedAt: new Date().toISOString() };
   }
 
   invalidateAdminCache('orders');
-  try {
-    return mockStore.updateOrder(order.id, updates);
-  } catch {
-    return { ...order, ...updates, updatedAt: new Date().toISOString() };
-  }
+  return mockStore.updateOrder(order.id, updates);
 }
 
 // ==================== REVIEWS MODERATION SERVICE ====================
@@ -860,17 +850,8 @@ export async function getReviews(filter?: {
       const db = getFirestoreDb();
       let list: CustomerReview[] = [];
       if (db && !isMockFallback) {
-        try {
-          const snap = await getDocs(collection(db, 'reviews'));
-          if (!snap.empty) {
-            list = snap.docs.map((d) => ({ ...(d.data() as CustomerReview), id: d.id }));
-          } else {
-            list = mockStore.getReviews();
-          }
-        } catch (err) {
-          console.warn('Firestore getReviews failed; using store fallback:', err);
-          list = mockStore.getReviews();
-        }
+        const snap = await getDocs(collection(db, 'reviews'));
+        list = snap.docs.map((d) => ({ ...(d.data() as CustomerReview), id: d.id }));
       } else {
         list = mockStore.getReviews();
       }
@@ -907,11 +888,9 @@ export async function moderateReview(
 ): Promise<void> {
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    try {
-      await updateDoc(doc(db, 'reviews', reviewId), { approved });
-    } catch (err) {
-      console.warn('Firestore moderateReview failed:', err);
-    }
+    await updateDoc(doc(db, 'reviews', reviewId), { approved });
+    invalidateAdminCache('reviews');
+    return;
   }
   mockStore.updateReview(reviewId, { approved });
   invalidateAdminCache('reviews');
@@ -920,11 +899,9 @@ export async function moderateReview(
 export async function deleteReview(reviewId: string): Promise<void> {
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    try {
-      await deleteDoc(doc(db, 'reviews', reviewId));
-    } catch (err) {
-      console.warn('Firestore deleteReview failed:', err);
-    }
+    await deleteDoc(doc(db, 'reviews', reviewId));
+    invalidateAdminCache('reviews');
+    return;
   }
   mockStore.deleteReview(reviewId);
   invalidateAdminCache('reviews');
@@ -942,17 +919,8 @@ export async function getSupportTickets(filter?: {
       const db = getFirestoreDb();
       let list: SupportTicketRecord[] = [];
       if (db && !isMockFallback) {
-        try {
-          const snap = await getDocs(collection(db, 'supportTickets'));
-          if (!snap.empty) {
-            list = snap.docs.map((d) => ({ ...(d.data() as SupportTicketRecord), id: d.id }));
-          } else {
-            list = mockStore.getTickets();
-          }
-        } catch (err) {
-          console.warn('Firestore getSupportTickets failed; using store fallback:', err);
-          list = mockStore.getTickets();
-        }
+        const snap = await getDocs(collection(db, 'supportTickets'));
+        list = snap.docs.map((d) => ({ ...(d.data() as SupportTicketRecord), id: d.id }));
       } else {
         list = mockStore.getTickets();
       }
@@ -977,13 +945,13 @@ export async function updateSupportTicket(
   const now = new Date().toISOString();
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    try {
-      await setDoc(
-        doc(db, 'supportTickets', ticketId),
-        stripUndefined({ ...updates, updatedAt: now }),
-        { merge: true }
-      );
-      if (customerId) {
+    await setDoc(
+      doc(db, 'supportTickets', ticketId),
+      stripUndefined({ ...updates, updatedAt: now }),
+      { merge: true }
+    );
+    if (customerId) {
+      try {
         const custRef = doc(db, 'customers', customerId);
         const custSnap = await getDoc(custRef);
         if (custSnap.exists()) {
@@ -995,10 +963,12 @@ export async function updateSupportTicket(
             await updateDoc(custRef, { supportTickets: nextTickets });
           }
         }
+      } catch (err) {
+        console.warn('Customer ticket mirror update notice:', err);
       }
-    } catch (err) {
-      console.warn('Firestore updateSupportTicket failed:', err);
     }
+    invalidateAdminCache(['supportTickets', 'customers']);
+    return;
   }
   mockStore.updateTicket(ticketId, updates);
   invalidateAdminCache(['supportTickets', 'customers']);

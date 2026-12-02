@@ -1,10 +1,16 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { HerbalRemedy, RemedyForm as FormType, AilmentCategoryId } from '@/lib/types';
-import { createRemedy, updateRemedy, getAilments } from '@/lib/data-service';
+import { HerbalRemedy, RemedyForm as FormType, AilmentCategory, AilmentCategoryId } from '@/lib/types';
+import { createRemedy, updateRemedy, getAilmentsAsync, createAilment } from '@/lib/data-service';
 import { uploadMedia } from '@/lib/storage-service';
+import {
+  compressImageForAi,
+  ExtractedRemedyDraft,
+  getSavedCustomOptions,
+  persistCustomOption,
+} from '@/lib/ai-remedy-client';
 import { triggerNavigationProgress } from '@/lib/nav-progress';
 import { FormInput, FormTextarea, FormSelect } from '../ui/FormInput';
 import { BotanicalIngredientsEditor } from './BotanicalIngredientsEditor';
@@ -22,6 +28,9 @@ import {
   Trash2,
   ChevronLeft,
   ChevronRight,
+  Sparkles,
+  CheckCircle2,
+  Loader2,
 } from 'lucide-react';
 
 interface RemedyFormProps {
@@ -67,11 +76,12 @@ function dedupePhotos(primary?: string, list?: string[]): { primaryImage: string
 
 export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
   const router = useRouter();
-  const ailments = getAilments();
+  const [ailments, setAilments] = useState<AilmentCategory[]>([]);
+  const [customForms, setCustomForms] = useState<string[]>([]);
 
   const initialMedia = dedupePhotos(
-    initialData?.primaryImage || '/images/remedies/jawarish-kamuni-kabir.jpg',
-    initialData?.images || ['/images/remedies/jawarish-kamuni-kabir.jpg']
+    initialData?.primaryImage || '',
+    initialData?.images || []
   );
 
   const [formData, setFormData] = useState<Partial<HerbalRemedy>>({
@@ -79,36 +89,34 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
     urduName: initialData?.urduName || '',
     romanUrduName: initialData?.romanUrduName || '',
     sku: initialData?.sku || '',
-    categoryId: initialData?.categoryId || 'hazim',
-    categoryName: initialData?.categoryName || 'Digestive & Gastrointestinal Care',
+    categoryId: initialData?.categoryId,
+    categoryName: initialData?.categoryName || '',
     shortDescription: initialData?.shortDescription || '',
     longDescription: initialData?.longDescription || '',
-    therapeuticIndications: initialData?.therapeuticIndications || [
-      'Digestive balance',
-      'Stomach comfort',
-    ],
-    herbalIngredients: initialData?.herbalIngredients || [
-      {
-        botanicalName: 'Cuminum cyminum',
-        commonName: 'Zira Siyah',
-        partUsed: 'Dried Seeds',
-        proportion: '30%',
-      },
-    ],
+    therapeuticIndications: initialData?.therapeuticIndications || [],
+    herbalIngredients: initialData?.herbalIngredients || [],
     dosageInstructions: initialData?.dosageInstructions || {
-      amount: '5g (about 1 teaspoon)',
-      timing: 'Twice daily after meals',
-      anupana: 'Lukewarm water',
-      contraindications: ['Pregnancy'],
+      amount: '',
+      timing: '',
+      anupana: '',
+      contraindications: [],
     },
     form: initialData?.form || 'Majun',
     packaging: initialData?.packaging || {
-      size: '200g Jar',
-      containerType: 'Amber Glass Jar',
+      size: '',
+      containerType: '',
     },
-    pricePKR: initialData?.pricePKR || 1200,
+    pricePKR: initialData?.pricePKR ?? 0,
     comparePricePKR: initialData?.comparePricePKR,
-    priceUSD: initialData?.priceUSD || 15.0,
+    priceUSD: initialData?.priceUSD ?? 15.0,
+    freeDelivery:
+      initialData?.freeDelivery !== undefined
+        ? initialData.freeDelivery
+        : !(typeof initialData?.deliveryChargePKR === 'number' && initialData.deliveryChargePKR > 0),
+    deliveryChargePKR:
+      initialData?.freeDelivery === true
+        ? 0
+        : Math.max(0, Math.round(Number(initialData?.deliveryChargePKR) || 0)),
     stockQuantity: initialData?.stockQuantity ?? 50,
     isAvailable: initialData?.isAvailable !== false,
     isFeatured: !!initialData?.isFeatured,
@@ -125,18 +133,310 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [photoNotice, setPhotoNotice] = useState<string | null>(null);
 
+  // Gemini AI extraction state
+  const localFileMapRef = useRef<Map<string, File>>(new Map());
+  const [aiAnalyzing, setAiAnalyzing] = useState(false);
+  const [autoAnalyzeOnUpload, setAutoAnalyzeOnUpload] = useState(!isEdit);
+  const [onlyFillEmpty, setOnlyFillEmpty] = useState(isEdit);
+  const [aiSummary, setAiSummary] = useState<{
+    note: string;
+    modelUsed?: string;
+    suggestedCategoryName?: string;
+    detectedMrpINR?: number | null;
+  } | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  // Inline custom Category & Form creation state
+  const [showNewCategoryBox, setShowNewCategoryBox] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatUrdu, setNewCatUrdu] = useState('');
+  const [creatingCat, setCreatingCat] = useState(false);
+
+  const [showCustomFormBox, setShowCustomFormBox] = useState(false);
+  const [customFormInput, setCustomFormInput] = useState('');
+
+  useEffect(() => {
+    const saved = getSavedCustomOptions('forms');
+    const initialForm = initialData?.form ? [initialData.form] : [];
+    setCustomForms(Array.from(new Set([...saved, ...initialForm])));
+
+    getAilmentsAsync()
+      .then((list) => {
+        setAilments(list);
+        if (list.length > 0 && !formData.categoryId) {
+          setFormData((prev) => ({
+            ...prev,
+            categoryId: list[0].id as AilmentCategoryId,
+            categoryName: list[0].name,
+          }));
+        }
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const allFormOptions = Array.from(
+    new Set([...FORMS, ...customForms, ...(formData.form ? [formData.form] : [])])
+  );
+
   const allPhotos = formData.images || [];
   const mainPhoto = formData.primaryImage || allPhotos[0] || '';
   const extraPhotos = allPhotos.filter((img) => img !== mainPhoto);
   const remainingPhotoSlots = Math.max(0, MAX_REMEDY_PHOTOS - allPhotos.length);
 
   const handleCategoryChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const selectedCat = ailments.find((a) => a.id === e.target.value);
+    const val = e.target.value;
+    if (val === '__add_new__') {
+      setShowNewCategoryBox(true);
+      return;
+    }
+    setShowNewCategoryBox(false);
+    const selectedCat = ailments.find((a) => a.id === val);
     setFormData((prev) => ({
       ...prev,
-      categoryId: e.target.value as AilmentCategoryId,
+      categoryId: val as AilmentCategoryId,
       categoryName: selectedCat ? selectedCat.name : prev.categoryName,
     }));
+  };
+
+  const handleCreateInlineCategory = async (nameOverride?: string, urduOverride?: string) => {
+    const cleanName = (nameOverride ?? newCatName).trim();
+    if (!cleanName) return;
+    setCreatingCat(true);
+    setErrorMessage(null);
+    try {
+      const slug = cleanName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '');
+      const created = await createAilment({
+        name: cleanName,
+        urduName: (urduOverride ?? newCatUrdu).trim() || cleanName,
+        romanName: cleanName,
+        slug: slug || `cat-${Date.now()}`,
+        tagline: `${cleanName} formulations`,
+        description: `Traditional herbal remedies for ${cleanName.toLowerCase()}.`,
+        iconIdentifier: 'leaf',
+        bannerImage: '/images/hero-botanical.jpg',
+        displayOrder: ailments.length + 1,
+        remedyCount: 0,
+        isActive: true,
+      });
+      setAilments((prev) => [...prev.filter((c) => c.id !== created.id), created]);
+      setFormData((prev) => ({
+        ...prev,
+        categoryId: created.id as AilmentCategoryId,
+        categoryName: created.name,
+      }));
+      setNewCatName('');
+      setNewCatUrdu('');
+      setShowNewCategoryBox(false);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to create category');
+    } finally {
+      setCreatingCat(false);
+    }
+  };
+
+  const handleFormSelectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const val = e.target.value;
+    if (val === '__add_custom__') {
+      setShowCustomFormBox(true);
+      return;
+    }
+    setShowCustomFormBox(false);
+    setFormData((prev) => ({ ...prev, form: val as FormType }));
+  };
+
+  const handleAddCustomForm = () => {
+    const clean = customFormInput.trim();
+    if (!clean) return;
+    const updated = persistCustomOption('forms', clean);
+    setCustomForms((prev) => Array.from(new Set([...prev, ...updated, clean])));
+    setFormData((prev) => ({ ...prev, form: clean as FormType }));
+    setCustomFormInput('');
+    setShowCustomFormBox(false);
+  };
+
+  const applyAiDraftToForm = (draft: ExtractedRemedyDraft) => {
+    const matchedCategory = ailments.find(
+      (a) =>
+        a.id === draft.categoryId ||
+        a.name.toLowerCase() === (draft.suggestedCategoryName || '').toLowerCase()
+    );
+
+    if (draft.form && !allFormOptions.includes(draft.form)) {
+      const updated = persistCustomOption('forms', draft.form);
+      setCustomForms((prev) => Array.from(new Set([...prev, ...updated, draft.form])));
+    }
+
+    setFormData((prev) => {
+      const keepExisting = onlyFillEmpty;
+      const pickStr = (curr: string | undefined, next: string) =>
+        keepExisting && curr && curr.trim() ? curr : next || curr || '';
+
+      const nextIndications =
+        keepExisting && prev.therapeuticIndications && prev.therapeuticIndications.length > 0
+          ? prev.therapeuticIndications
+          : Array.isArray(draft.therapeuticIndications) && draft.therapeuticIndications.length > 0
+            ? draft.therapeuticIndications
+            : prev.therapeuticIndications || [];
+
+      const nextIngredients =
+        keepExisting && prev.herbalIngredients && prev.herbalIngredients.length > 0
+          ? prev.herbalIngredients
+          : Array.isArray(draft.herbalIngredients) && draft.herbalIngredients.length > 0
+            ? draft.herbalIngredients
+            : prev.herbalIngredients || [];
+
+      const nextContra =
+        keepExisting &&
+        prev.dosageInstructions?.contraindications &&
+        prev.dosageInstructions.contraindications.length > 0
+          ? prev.dosageInstructions.contraindications
+          : Array.isArray(draft.contraindications)
+            ? draft.contraindications
+            : [];
+
+      const nextCategoryId =
+        keepExisting && prev.categoryId
+          ? prev.categoryId
+          : matchedCategory
+            ? (matchedCategory.id as AilmentCategoryId)
+            : prev.categoryId;
+
+      const nextCategoryName =
+        keepExisting && prev.categoryName
+          ? prev.categoryName
+          : matchedCategory
+            ? matchedCategory.name
+            : prev.categoryName;
+
+      return {
+        ...prev,
+        name: pickStr(prev.name, draft.name),
+        urduName: pickStr(prev.urduName, draft.urduName),
+        romanUrduName: pickStr(prev.romanUrduName, draft.romanUrduName),
+        sku: isEdit ? prev.sku : pickStr(prev.sku, draft.suggestedSku),
+        categoryId: nextCategoryId,
+        categoryName: nextCategoryName,
+        form: (keepExisting && prev.form ? prev.form : draft.form || prev.form) as FormType,
+        packaging: {
+          size: pickStr(prev.packaging?.size, draft.packagingSize),
+          containerType: pickStr(prev.packaging?.containerType, draft.containerType),
+        },
+        shortDescription: pickStr(prev.shortDescription, draft.shortDescription),
+        longDescription: pickStr(prev.longDescription, draft.longDescription),
+        therapeuticIndications: nextIndications,
+        herbalIngredients: nextIngredients,
+        dosageInstructions: {
+          amount: pickStr(prev.dosageInstructions?.amount, draft.dosageAmount),
+          timing: pickStr(prev.dosageInstructions?.timing, draft.dosageTiming),
+          anupana: pickStr(prev.dosageInstructions?.anupana, draft.dosageAnupana),
+          contraindications: nextContra,
+        },
+      };
+    });
+
+    setAiSummary({
+      note: draft.confidenceNote || 'Product details extracted from uploaded photo(s).',
+      modelUsed: draft.modelUsed,
+      suggestedCategoryName: !matchedCategory ? draft.suggestedCategoryName : undefined,
+      detectedMrpINR: draft.detectedMrpINR ?? null,
+    });
+  };
+
+  const runGeminiExtraction = async (filesOverride?: File[]) => {
+    setAiAnalyzing(true);
+    setAiError(null);
+
+    try {
+      const sources: Array<File | string> =
+        filesOverride && filesOverride.length > 0
+          ? filesOverride.slice(0, 4)
+          : allPhotos
+              .slice(0, 4)
+              .map((url) => localFileMapRef.current.get(url) || url);
+
+      const compressed = (await Promise.all(sources.map((src) => compressImageForAi(src)))).filter(
+        (item): item is { mimeType: string; data: string } => item !== null
+      );
+
+      if (compressed.length === 0 && !formData.name?.trim()) {
+        throw new Error('Upload at least 1 product image (or enter product name) to analyze with AI.');
+      }
+
+      const res = await fetch('/api/ai/extract-remedy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          images: compressed,
+          categories: ailments.map((a) => ({ id: a.id, name: a.name })),
+          availableForms: allFormOptions,
+          hintName: formData.name?.trim() || '',
+        }),
+      });
+
+      const data = (await res.json().catch(() => null)) as {
+        draft?: ExtractedRemedyDraft;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.draft) {
+        throw new Error(data?.error || 'AI could not analyze the uploaded photo(s).');
+      }
+
+      applyAiDraftToForm(data.draft);
+    } catch (err: unknown) {
+      setAiError(err instanceof Error ? err.message : 'AI extraction failed');
+    } finally {
+      setAiAnalyzing(false);
+    }
+  };
+
+  const handleAiDropzoneUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    const accepted = files.slice(0, Math.max(1, remainingPhotoSlots || MAX_REMEDY_PHOTOS));
+    setUploading(true);
+    setErrorMessage(null);
+    setPhotoNotice(null);
+
+    try {
+      const uploadedUrls: string[] = [];
+      for (let i = 0; i < accepted.length; i++) {
+        const file = accepted[i];
+        const url = await uploadMedia(
+          file,
+          `remedies/${formData.sku || 'temp'}/photo_${Date.now()}_${i}_${file.name}`
+        );
+        localFileMapRef.current.set(url, file);
+        uploadedUrls.push(url);
+      }
+
+      setFormData((prev) => {
+        const current = prev.images || [];
+        const merged = Array.from(new Set([...current, ...uploadedUrls])).slice(
+          0,
+          MAX_REMEDY_PHOTOS
+        );
+        return {
+          ...prev,
+          primaryImage: prev.primaryImage || merged[0] || '',
+          images: merged,
+        };
+      });
+
+      if (autoAnalyzeOnUpload) {
+        await runGeminiExtraction(accepted);
+      }
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Photo upload failed');
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
   };
 
   const handleMainImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -150,6 +450,7 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
         file,
         `remedies/${formData.sku || 'temp'}/main_${Date.now()}_${file.name}`
       );
+      localFileMapRef.current.set(url, file);
       setFormData((prev) => {
         const nextList = [url, ...(prev.images || []).filter((x) => x !== url && x !== prev.primaryImage)].slice(
           0,
@@ -161,6 +462,9 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
           images: nextList,
         };
       });
+      if (autoAnalyzeOnUpload && !formData.name?.trim()) {
+        await runGeminiExtraction([file]);
+      }
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Main photo upload failed');
     } finally {
@@ -197,6 +501,7 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
           file,
           `remedies/${formData.sku || 'temp'}/gallery_${Date.now()}_${file.name}`
         );
+        localFileMapRef.current.set(url, file);
         uploadedUrls.push(url);
       }
 
@@ -369,6 +674,134 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start w-full">
         {/* Left 8 Columns */}
         <div className="xl:col-span-8 space-y-6 min-w-0">
+          {/* 0. Gemini AI Photo-to-Product Auto-Fill */}
+          <section className="p-5 sm:p-6 bg-gradient-to-br from-[#F4F8F5] to-white rounded-xl border border-[#165A45]/20 shadow-luxury-card space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#165A45]/10 pb-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-[#165A45] text-white flex items-center justify-center shrink-0 mt-0.5">
+                  <Sparkles className="w-4 h-4" strokeWidth={1.75} />
+                </div>
+                <div>
+                  <h2 className="font-serif font-normal text-lg text-ifaqa-plum">
+                    AI smart catalog fill (Gemini)
+                  </h2>
+                  <p className="text-xs text-[#5A6962]">
+                    Upload 1–4 photos (front label + back ingredients/dosage) — all product details auto-fill except price &amp; stock.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <label
+                  className={`h-9 px-4 rounded-lg bg-[#165A45] text-white text-xs font-medium inline-flex items-center gap-2 transition-colors ${
+                    aiAnalyzing || uploading
+                      ? 'opacity-60 cursor-wait'
+                      : 'hover:bg-ifaqa-plum cursor-pointer'
+                  }`}
+                >
+                  {aiAnalyzing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.75} />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  )}
+                  <span>
+                    {aiAnalyzing
+                      ? 'Reading labels...'
+                      : uploading
+                        ? 'Uploading...'
+                        : 'Upload photos & auto-fill'}
+                  </span>
+                  <input
+                    type="file"
+                    multiple
+                    disabled={aiAnalyzing || uploading}
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleAiDropzoneUpload}
+                    className="hidden"
+                  />
+                </label>
+
+                {(allPhotos.length > 0 || (formData.name || '').trim().length > 0) && (
+                  <button
+                    type="button"
+                    disabled={aiAnalyzing || uploading}
+                    onClick={() => runGeminiExtraction()}
+                    className="h-9 px-3.5 rounded-lg border border-[#165A45]/25 bg-white text-[#165A45] text-xs font-medium hover:bg-[#ECFDF5] transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" strokeWidth={1.6} />
+                    <span>{allPhotos.length > 0 ? 'Re-scan attached photos' : 'Draft from name'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-5 text-xs text-[#3E524A]">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoAnalyzeOnUpload}
+                  onChange={(e) => setAutoAnalyzeOnUpload(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-[#165A45]"
+                />
+                <span>Auto-analyze when photos are uploaded</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={onlyFillEmpty}
+                  onChange={(e) => setOnlyFillEmpty(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-[#165A45]"
+                />
+                <span>Only fill empty fields (keep my edits)</span>
+              </label>
+            </div>
+
+            {aiError && (
+              <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-900 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-red-700 shrink-0" strokeWidth={1.6} />
+                <span>{aiError}</span>
+              </div>
+            )}
+
+            {aiSummary && (
+              <div className="p-3.5 rounded-lg border border-[#165A45]/20 bg-[#ECFDF5] text-[#064E3B] text-xs space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-[#165A45] shrink-0 mt-0.5" strokeWidth={1.75} />
+                    <div>
+                      <span className="font-semibold">AI auto-filled formulation details:</span>{' '}
+                      <span>{aiSummary.note}</span>
+                      {aiSummary.modelUsed && (
+                        <span className="ml-1.5 font-mono text-[11px] opacity-75">
+                          ({aiSummary.modelUsed})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {aiSummary.suggestedCategoryName && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="text-[#065F46]">
+                      Suggested category not in list: <strong>{aiSummary.suggestedCategoryName}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={creatingCat}
+                      onClick={() => handleCreateInlineCategory(aiSummary.suggestedCategoryName)}
+                      className="h-7 px-2.5 rounded-md bg-[#165A45] text-white text-[11px] font-medium hover:bg-ifaqa-plum transition-colors inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" strokeWidth={1.75} />
+                      <span>
+                        {creatingCat
+                          ? 'Creating...'
+                          : `Create & select "${aiSummary.suggestedCategoryName}"`}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
           {/* 1. Core Identity */}
           <section className="p-5 sm:p-6 bg-white rounded-xl border border-ifaqa-plum/10 shadow-luxury-card space-y-4">
             <div className="border-b border-ifaqa-plum/10 pb-3 flex items-center gap-2.5">
@@ -419,30 +852,84 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
                 placeholder="IFA-HAZ-001"
                 helperText={isEdit ? 'Locked once created' : 'Unique inventory SKU'}
               />
-              <FormSelect
-                label="Health category *"
-                value={formData.categoryId}
-                onChange={handleCategoryChange}
-              >
-                {ailments.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.name}
-                  </option>
-                ))}
-              </FormSelect>
+              <div>
+                <FormSelect
+                  label="Health category *"
+                  value={formData.categoryId || ''}
+                  onChange={handleCategoryChange}
+                >
+                  {ailments.length === 0 ? (
+                    <option value="">Select or create category...</option>
+                  ) : (
+                    <>
+                      {!formData.categoryId && <option value="">Select a category...</option>}
+                      {ailments.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.name}
+                        </option>
+                      ))}
+                    </>
+                  )}
+                  <option value="__add_new__">+ Add new category...</option>
+                </FormSelect>
+              </div>
             </div>
+
+            {showNewCategoryBox && (
+              <div className="p-3.5 rounded-lg border border-ifaqa-plum/15 bg-ifaqa-linen space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-ifaqa-plum">
+                    Create new health category
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewCategoryBox(false)}
+                    className="text-xs text-[#5A6962] hover:text-ifaqa-plum"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Category name (e.g. Heart Care)"
+                    value={newCatName}
+                    onChange={(e) => setNewCatName(e.target.value)}
+                    className="px-3 py-2 rounded-lg text-xs bg-white border border-ifaqa-plum/15 text-ifaqa-plum focus:outline-none focus:border-ifaqa-plum"
+                  />
+                  <input
+                    type="text"
+                    dir="rtl"
+                    placeholder="Urdu name (optional)"
+                    value={newCatUrdu}
+                    onChange={(e) => setNewCatUrdu(e.target.value)}
+                    className="px-3 py-2 rounded-lg text-xs font-urdu bg-white border border-ifaqa-plum/15 text-ifaqa-plum focus:outline-none focus:border-ifaqa-plum"
+                  />
+                  <button
+                    type="button"
+                    disabled={creatingCat || !newCatName.trim()}
+                    onClick={() => handleCreateInlineCategory()}
+                    className="h-9 px-3.5 rounded-lg bg-ifaqa-plum text-ifaqa-linen text-xs font-medium hover:bg-[#165A45] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" strokeWidth={1.6} />
+                    <span>{creatingCat ? 'Saving...' : 'Add category'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <FormSelect
                 label="Form *"
                 value={formData.form}
-                onChange={(e) => setFormData({ ...formData, form: e.target.value as FormType })}
+                onChange={handleFormSelectChange}
               >
-                {FORMS.map((f) => (
+                {allFormOptions.map((f) => (
                   <option key={f} value={f}>
                     {f}
                   </option>
                 ))}
+                <option value="__add_custom__">+ Add custom form...</option>
               </FormSelect>
               <FormInput
                 label="Pack size"
@@ -467,6 +954,41 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
                 placeholder="Amber glass jar"
               />
             </div>
+
+            {showCustomFormBox && (
+              <div className="p-3 rounded-lg border border-ifaqa-plum/15 bg-ifaqa-linen flex flex-col sm:flex-row sm:items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Custom dosage form (e.g. Qurs, Itrifal, Tila, Capsule)"
+                  value={customFormInput}
+                  onChange={(e) => setCustomFormInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomForm();
+                    }
+                  }}
+                  className="flex-1 px-3 py-2 rounded-lg text-xs bg-white border border-ifaqa-plum/15 text-ifaqa-plum focus:outline-none focus:border-ifaqa-plum"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!customFormInput.trim()}
+                    onClick={handleAddCustomForm}
+                    className="h-8 px-3 rounded-lg bg-ifaqa-plum text-ifaqa-linen text-xs font-medium hover:bg-[#165A45] disabled:opacity-50"
+                  >
+                    Add form
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomFormBox(false)}
+                    className="h-8 px-2.5 text-xs text-[#5A6962] hover:text-ifaqa-plum"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
 
           {/* 2. Expanded Product Photography Studio (1 Main + Up to 9 Gallery = 10 Max) */}
@@ -889,17 +1411,31 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormInput
-                label="Price (INR ₹) *"
-                type="number"
-                min="1"
-                required
-                className="font-mono tabular-nums"
-                value={formData.pricePKR}
-                onChange={(e) =>
-                  setFormData({ ...formData, pricePKR: parseFloat(e.target.value) || 0 })
-                }
-              />
+              <div className="space-y-1.5">
+                <FormInput
+                  label="Price (INR ₹) *"
+                  type="number"
+                  min="1"
+                  required
+                  placeholder="450"
+                  className="font-mono tabular-nums"
+                  value={formData.pricePKR || ''}
+                  onChange={(e) =>
+                    setFormData({ ...formData, pricePKR: parseFloat(e.target.value) || 0 })
+                  }
+                />
+                {aiSummary?.detectedMrpINR && aiSummary.detectedMrpINR > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFormData((prev) => ({ ...prev, pricePKR: aiSummary.detectedMrpINR || prev.pricePKR }))
+                    }
+                    className="text-[11px] font-medium text-[#165A45] bg-[#ECFDF5] border border-[#165A45]/20 px-2 py-0.5 rounded hover:bg-[#D1FAE5] transition-colors"
+                  >
+                    Label MRP: ₹{aiSummary.detectedMrpINR} — Apply
+                  </button>
+                )}
+              </div>
               <FormInput
                 label="Compare at (INR ₹)"
                 type="number"
@@ -935,6 +1471,77 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
                   setFormData({ ...formData, stockQuantity: parseInt(e.target.value, 10) || 0 })
                 }
               />
+            </div>
+
+            <div className="space-y-3 pt-3 border-t border-ifaqa-plum/10">
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-ifaqa-plum">
+                  Delivery charge (Pan-India) *
+                </label>
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-ifaqa-linen border border-ifaqa-plum/10 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        freeDelivery: true,
+                        deliveryChargePKR: 0,
+                      }))
+                    }
+                    className={`h-8 rounded-md transition-colors ${
+                      formData.freeDelivery !== false
+                        ? 'bg-[#165A45] text-white shadow-sm'
+                        : 'text-[#5A6962] hover:text-ifaqa-plum'
+                    }`}
+                  >
+                    Free delivery
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        freeDelivery: false,
+                        deliveryChargePKR:
+                          prev.deliveryChargePKR && prev.deliveryChargePKR > 0
+                            ? prev.deliveryChargePKR
+                            : 40,
+                      }))
+                    }
+                    className={`h-8 rounded-md transition-colors ${
+                      formData.freeDelivery === false
+                        ? 'bg-ifaqa-plum text-white shadow-sm'
+                        : 'text-[#5A6962] hover:text-ifaqa-plum'
+                    }`}
+                  >
+                    Custom charge (₹)
+                  </button>
+                </div>
+
+                {formData.freeDelivery === false ? (
+                  <FormInput
+                    label="Delivery fee (INR ₹) *"
+                    type="number"
+                    min="1"
+                    required
+                    placeholder="40"
+                    className="font-mono tabular-nums"
+                    value={formData.deliveryChargePKR || ''}
+                    onChange={(e) =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        freeDelivery: false,
+                        deliveryChargePKR: Math.max(0, Math.round(parseFloat(e.target.value) || 0)),
+                      }))
+                    }
+                    helperText="Website card & checkout dono par yehi charge dikhega."
+                  />
+                ) : (
+                  <p className="text-[11px] text-[#165A45] bg-[#ECFDF5] border border-[#165A45]/15 rounded-md px-2.5 py-1.5">
+                    Website par <strong>FREE delivery</strong> tag aur checkout par ₹0 charge dikhega.
+                  </p>
+                )}
+              </div>
             </div>
 
             <div className="space-y-3 pt-3 border-t border-ifaqa-plum/10">

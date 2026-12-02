@@ -3,12 +3,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { AilmentCategory, HerbalRemedy } from '@/lib/types';
-import { getAilmentsAsync, getRemedies, updateAilment } from '@/lib/data-service';
+import { getAilmentsAsync, getRemedies, updateAilment, deleteAilment } from '@/lib/data-service';
 import { usePagination } from '@/lib/use-pagination';
 import { Pagination } from '@/components/ui/Pagination';
 import { SearchField } from '@/components/ui/SearchField';
 import { RuledBadge } from '@/components/ui/ArchitecturalBadge';
-import { Edit, Eye, EyeOff, Tags, RefreshCw, Plus } from 'lucide-react';
+import { Edit, Eye, EyeOff, Tags, RefreshCw, Plus, Trash2 } from 'lucide-react';
 
 export default function CategoriesPage() {
   const [categories, setCategories] = useState<AilmentCategory[]>([]);
@@ -74,6 +74,18 @@ export default function CategoriesPage() {
       setCategories((prev) => prev.map((c) => (c.id === cat.id ? updated : c)));
     } catch (err) {
       console.error('Failed to toggle category visibility:', err);
+    }
+  };
+
+  const handleDeleteCategory = async (cat: AilmentCategory) => {
+    if (typeof window !== 'undefined' && !window.confirm(`Delete category "${cat.name}" permanently?`)) {
+      return;
+    }
+    try {
+      await deleteAilment(cat.id);
+      setCategories((prev) => prev.filter((c) => c.id !== cat.id));
+    } catch (err) {
+      console.error('Failed to delete category:', err);
     }
   };
 
@@ -227,13 +239,24 @@ export default function CategoriesPage() {
                     <span>{cat.isActive ? 'Active' : 'Hidden'}</span>
                   </button>
 
-                  <Link
-                    href={`/categories/${encodeURIComponent(cat.id)}/edit`}
-                    className="h-8 px-3 rounded-lg border border-ifaqa-plum/15 bg-white text-xs font-medium text-ifaqa-plum hover:bg-ifaqa-cashmere transition-colors inline-flex items-center gap-1.5"
-                  >
-                    <Edit className="w-3.5 h-3.5" strokeWidth={1.6} />
-                    <span>Edit</span>
-                  </Link>
+                  <div className="flex items-center gap-1.5">
+                    <Link
+                      href={`/categories/${encodeURIComponent(cat.id)}/edit`}
+                      className="h-8 px-3 rounded-lg border border-ifaqa-plum/15 bg-white text-xs font-medium text-ifaqa-plum hover:bg-ifaqa-cashmere transition-colors inline-flex items-center gap-1.5"
+                    >
+                      <Edit className="w-3.5 h-3.5" strokeWidth={1.6} />
+                      <span>Edit</span>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCategory(cat)}
+                      className="h-8 w-8 rounded-lg border border-red-200 bg-red-50/70 text-red-800 hover:bg-red-100 transition-colors inline-flex items-center justify-center"
+                      title={`Delete ${cat.name}`}
+                      aria-label={`Delete ${cat.name}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" strokeWidth={1.6} />
+                    </button>
+                  </div>
                 </div>
                 </div>
                 </div>

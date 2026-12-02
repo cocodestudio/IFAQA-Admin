@@ -2,18 +2,30 @@
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { signInWithEmailAndPassword, signOut as firebaseSignOut } from 'firebase/auth';
-import { getFirebaseAuth } from './firebase';
+import {
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  onAuthStateChanged,
+  onIdTokenChanged,
+  User,
+} from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import { getFirebaseAuth, getFirestoreDb } from './firebase';
 import { triggerNavigationProgress } from './nav-progress';
 import { AdminSession } from './types';
 
-export const ADMIN_WHITELIST = [
-  'admin@ifaqaremedies.com',
-  'hakeem@ifaqaremedies.com',
-  'director@ifaqaremedies.com',
-  '+919729840336',
-  '+923001234567',
-];
+async function syncServerAdminCookie(user: User): Promise<void> {
+  const idToken = await user.getIdToken();
+  const res = await fetch('/api/admin/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idToken }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(data?.error || 'Unable to establish verified server admin session.');
+  }
+}
 
 export interface AdminPreferences {
   designation: string;
@@ -48,7 +60,6 @@ interface AuthContextType {
   loading: boolean;
   error: string | null;
   loginWithCredentials: (email: string, pass: string) => Promise<boolean>;
-  loginWithPhoneOtp: (phone: string, otp: string) => Promise<boolean>;
   updateAdminProfile: (
     updates: Partial<Pick<AdminSession, 'displayName' | 'phoneNumber'>> &
       Partial<AdminPreferences>
@@ -57,6 +68,50 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+async function verifyFirebaseAdmin(
+  firebaseUser: User
+): Promise<{ displayName: string }> {
+  const tokenResult = await firebaseUser.getIdTokenResult();
+  const hasAdminClaim = tokenResult.claims?.admin === true;
+
+  let displayName = firebaseUser.displayName || 'Administrator';
+  let hasAdminDoc = false;
+  let isDeactivated = false;
+
+  const db = getFirestoreDb();
+  if (db) {
+    try {
+      const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
+      if (adminSnap.exists()) {
+        const data = adminSnap.data() as { isActive?: boolean; displayName?: string };
+        if (data.isActive === false) {
+          isDeactivated = true;
+        } else {
+          hasAdminDoc = true;
+          if (data.displayName) displayName = data.displayName;
+        }
+      }
+    } catch {
+      // Firestore returns permission-denied when admins/{uid} does not exist yet
+      hasAdminDoc = false;
+    }
+  }
+
+  if (isDeactivated) {
+    throw new Error(
+      'FORBIDDEN: This admin account is marked inactive (isActive: false) in Firestore.'
+    );
+  }
+
+  if (!hasAdminClaim && !hasAdminDoc) {
+    throw new Error(
+      `FIRESTORE_PERMISSION_MISSING: Signed in as ${firebaseUser.email || firebaseUser.uid}, lekin Firestore "admins" collection mein Document ID "${firebaseUser.uid}" nahi mila. Firebase Console -> Firestore Database -> "admins" collection mein exact Document ID "${firebaseUser.uid}" (isActive: true) create karein.`
+    );
+  }
+
+  return { displayName };
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<AdminSession | null>(null);
@@ -67,45 +122,129 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
 
   useEffect(() => {
-    try {
-      const savedPrefs = localStorage.getItem('ifaqa_admin_preferences');
-      if (savedPrefs) {
-        setPreferences({ ...DEFAULT_PREFS, ...JSON.parse(savedPrefs) });
-      }
-      const stored = localStorage.getItem('ifaqa_admin_session');
-      if (stored) {
-        const parsed: AdminSession = JSON.parse(stored);
-        if (parsed.tokenExpiresAt && Date.now() > parsed.tokenExpiresAt) {
-          localStorage.removeItem('ifaqa_admin_session');
-          document.cookie =
-            'ifaqa_admin_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-          setSession(null);
-          if (pathname !== '/login') {
-            triggerNavigationProgress('/login');
-            router.push('/login?expired=true');
-          }
-        } else if (
-          parsed.role === 'admin' &&
-          ADMIN_WHITELIST.includes(parsed.email || parsed.phoneNumber || '')
-        ) {
-          setSession(parsed);
-          document.cookie = `ifaqa_admin_session=${parsed.uid}; path=/; max-age=86400`;
-        } else {
-          localStorage.removeItem('ifaqa_admin_session');
-          setSession(null);
+    let active = true;
+    let unsubscribeAuth: (() => void) | undefined;
+
+    const clearLocalSession = () => {
+      try {
+        localStorage.removeItem('ifaqa_admin_session');
+      } catch {}
+      document.cookie =
+        'ifaqa_admin_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+    };
+
+    const hydrateSession = async () => {
+      try {
+        const savedPrefs = localStorage.getItem('ifaqa_admin_preferences');
+        if (savedPrefs && active) {
+          setPreferences({ ...DEFAULT_PREFS, ...JSON.parse(savedPrefs) });
         }
+
+        let storedParsed: AdminSession | null = null;
+        const stored = localStorage.getItem('ifaqa_admin_session');
+        if (stored) {
+          const parsed: AdminSession = JSON.parse(stored);
+          if (parsed.tokenExpiresAt && Date.now() > parsed.tokenExpiresAt) {
+            clearLocalSession();
+            if (active) setSession(null);
+            if (pathname !== '/login') {
+              triggerNavigationProgress('/login');
+              router.push('/login?expired=true');
+            }
+            return;
+          }
+          if (parsed.role === 'admin' && parsed.uid) {
+            storedParsed = parsed;
+          } else {
+            clearLocalSession();
+          }
+        }
+
+        const fbAuth = getFirebaseAuth();
+        if (fbAuth) {
+          // Wait until Firebase Auth restores IndexedDB credentials before mounting protected pages
+          await fbAuth.authStateReady();
+          const currentUser = fbAuth.currentUser;
+
+          if (!currentUser) {
+            clearLocalSession();
+            if (active) setSession(null);
+            return;
+          }
+
+          try {
+            const { displayName } = await verifyFirebaseAdmin(currentUser);
+            await syncServerAdminCookie(currentUser);
+            const verifiedSession: AdminSession = {
+              uid: currentUser.uid,
+              email: currentUser.email || storedParsed?.email || '',
+              displayName:
+                storedParsed?.uid === currentUser.uid && storedParsed.displayName
+                  ? storedParsed.displayName
+                  : displayName,
+              role: 'admin',
+              phoneNumber: storedParsed?.phoneNumber || currentUser.phoneNumber || '',
+              tokenExpiresAt:
+                storedParsed?.tokenExpiresAt || Date.now() + 24 * 60 * 60 * 1000,
+            };
+            localStorage.setItem('ifaqa_admin_session', JSON.stringify(verifiedSession));
+            if (active) setSession(verifiedSession);
+          } catch (verifyErr: unknown) {
+            clearLocalSession();
+            await firebaseSignOut(fbAuth).catch(() => {});
+            void fetch('/api/admin/session', { method: 'DELETE' }).catch(() => {});
+            if (active) {
+              setSession(null);
+              setError(
+                verifyErr instanceof Error
+                  ? verifyErr.message
+                  : 'Admin permissions could not be verified.'
+              );
+            }
+            return;
+          }
+
+          const unsubAuth = onAuthStateChanged(fbAuth, (user) => {
+            if (!user && active) {
+              clearLocalSession();
+              void fetch('/api/admin/session', { method: 'DELETE' }).catch(() => {});
+              setSession(null);
+            }
+          });
+          const unsubToken = onIdTokenChanged(fbAuth, (user) => {
+            if (user && active) {
+              void syncServerAdminCookie(user).catch(() => {});
+            }
+          });
+          unsubscribeAuth = () => {
+            unsubAuth();
+            unsubToken();
+          };
+        } else {
+          clearLocalSession();
+          if (active) setSession(null);
+        }
+      } catch {
+        clearLocalSession();
+        if (active) setSession(null);
+      } finally {
+        if (active) setLoading(false);
       }
-    } catch (_) {
-      setSession(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [pathname, router]);
+    };
+
+    void hydrateSession();
+
+    return () => {
+      active = false;
+      if (unsubscribeAuth) unsubscribeAuth();
+    };
+    // Run once on mount to hydrate Firebase Auth state cleanly
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const saveSession = (newSession: AdminSession) => {
     setSession(newSession);
     localStorage.setItem('ifaqa_admin_session', JSON.stringify(newSession));
-    document.cookie = `ifaqa_admin_session=${newSession.uid}; path=/; max-age=86400`;
   };
 
   const updateAdminProfile = (
@@ -121,7 +260,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
       try {
         localStorage.setItem('ifaqa_admin_session', JSON.stringify(nextSession));
-      } catch {}
+      } catch { }
       return nextSession;
     });
 
@@ -140,7 +279,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
       try {
         localStorage.setItem('ifaqa_admin_preferences', JSON.stringify(nextPrefs));
-      } catch {}
+      } catch { }
       return nextPrefs;
     });
   };
@@ -148,34 +287,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginWithCredentials = async (email: string, pass: string): Promise<boolean> => {
     setError(null);
     try {
-      const cleanEmail = sanitizeLoginInput(email);
+      const cleanEmail = sanitizeLoginInput(email).toLowerCase();
       if (!pass || pass.trim() === '') {
         throw new Error('Password is required.');
       }
 
-      if (!ADMIN_WHITELIST.includes(cleanEmail.toLowerCase())) {
-        throw new Error('FORBIDDEN: User does not hold administrative clearance.');
+      const fbAuth = getFirebaseAuth();
+      if (!fbAuth) {
+        throw new Error('Firebase Auth is not initialized on this browser.');
       }
 
-      let resolvedUid = 'admin_test_01';
-      const fbAuth = getFirebaseAuth();
-      if (fbAuth) {
-        try {
-          const cred = await signInWithEmailAndPassword(fbAuth, cleanEmail, pass);
-          if (cred?.user?.uid) {
-            resolvedUid = cred.user.uid;
-          }
-        } catch (fbErr) {
-          console.warn('Firebase Admin Auth notice (continuing whitelisted session):', fbErr);
-        }
+      const cred = await signInWithEmailAndPassword(fbAuth, cleanEmail, pass);
+      const resolvedUid = cred.user.uid;
+      let resolvedName = cred.user.displayName || 'Administrator';
+      try {
+        const verified = await verifyFirebaseAdmin(cred.user);
+        resolvedName = verified.displayName;
+        await syncServerAdminCookie(cred.user);
+      } catch (verifyErr: unknown) {
+        await firebaseSignOut(fbAuth).catch(() => {});
+        void fetch('/api/admin/session', { method: 'DELETE' }).catch(() => {});
+        throw verifyErr;
       }
 
       const newSession: AdminSession = {
         uid: resolvedUid,
-        email: cleanEmail.toLowerCase(),
-        displayName: 'Chief Hakeem Tariq',
+        email: cleanEmail,
+        displayName: resolvedName,
         role: 'admin',
-        phoneNumber: '+919729840336',
+        phoneNumber: cred.user.phoneNumber || '',
         tokenExpiresAt: Date.now() + 24 * 60 * 60 * 1000,
       };
 
@@ -190,59 +330,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const loginWithPhoneOtp = async (phone: string, otp: string): Promise<boolean> => {
-    setError(null);
-    try {
-      const cleanPhone = sanitizeLoginInput(phone);
-      if (!otp || otp.trim() === '') {
-        throw new Error('6-digit OTP is required.');
-      }
-
-      let normalized = cleanPhone.replace(/[^0-9+]/g, '');
-      if (normalized.startsWith('03')) {
-        normalized = '+92' + normalized.slice(1);
-      } else if (/^[6-9]\d{9}$/.test(normalized)) {
-        normalized = '+91' + normalized;
-      }
-
-      if (!ADMIN_WHITELIST.includes(normalized)) {
-        throw new Error(
-          'FORBIDDEN: Phone number is not registered for administrative clearance.'
-        );
-      }
-
-      if (otp !== '123456' && otp.length !== 6) {
-        throw new Error('AUTH_ERROR: Invalid 6-digit verification code.');
-      }
-
-      const newSession: AdminSession = {
-        uid: 'admin_test_01',
-        email: 'admin@ifaqaremedies.com',
-        displayName: 'Chief Hakeem Tariq',
-        role: 'admin',
-        phoneNumber: normalized,
-        tokenExpiresAt: Date.now() + 24 * 60 * 60 * 1000,
-      };
-
-      saveSession(newSession);
-      triggerNavigationProgress('/');
-      router.push('/');
-      return true;
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'OTP Verification failed';
-      setError(msg);
-      return false;
-    }
-  };
-
   const logout = () => {
     const fbAuth = getFirebaseAuth();
     if (fbAuth) {
       void firebaseSignOut(fbAuth).catch(() => {});
     }
-    localStorage.removeItem('ifaqa_admin_session');
-    document.cookie =
-      'ifaqa_admin_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+    try {
+      localStorage.removeItem('ifaqa_admin_session');
+    } catch {}
+    void fetch('/api/admin/session', { method: 'DELETE' }).catch(() => {});
     setSession(null);
     triggerNavigationProgress('/login');
     router.push('/login');
@@ -256,7 +352,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loading,
         error,
         loginWithCredentials,
-        loginWithPhoneOtp,
         updateAdminProfile,
         logout,
       }}

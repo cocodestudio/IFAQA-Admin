@@ -3,20 +3,17 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useAdminAuth } from '@/lib/admin-auth';
-import { AlertCircle, KeyRound, Phone, Lock, Eye, EyeOff, ArrowRight } from 'lucide-react';
+import { AlertCircle, Lock, Eye, EyeOff } from 'lucide-react';
 
 function LoginForm() {
   const searchParams = useSearchParams();
   const isExpired = searchParams.get('expired') === 'true';
 
-  const { loginWithCredentials, loginWithPhoneOtp, error: authError } = useAdminAuth();
+  const { loginWithCredentials, error: authError } = useAdminAuth();
 
-  const [activeTab, setActiveTab] = useState<'credentials' | 'otp'>('credentials');
-  const [email, setEmail] = useState('admin@ifaqaremedies.com');
-  const [password, setPassword] = useState('ImperialDawakhana2026!');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [phone, setPhone] = useState('+919729840336');
-  const [otp, setOtp] = useState('123456');
   const [loading, setLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -37,26 +34,6 @@ function LoginForm() {
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleOtpSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalError(null);
-    setLoading(true);
-    try {
-      await loginWithPhoneOtp(phone, otp);
-    } catch (err: unknown) {
-      setLocalError(err instanceof Error ? err.message : 'Verification failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fillChiefHakeemDemo = () => {
-    setActiveTab('credentials');
-    setEmail('admin@ifaqaremedies.com');
-    setPassword('ImperialDawakhana2026!');
-    setLocalError(null);
   };
 
   return (
@@ -102,12 +79,12 @@ function LoginForm() {
 
           <div className="relative z-10 pt-6 grid grid-cols-3 gap-4 border-t border-ifaqa-plum/10 text-xs">
             <div>
-              <div className="font-serif text-lg text-ifaqa-plum tabular-nums">31</div>
-              <div className="text-[#5A6962]">Remedies</div>
+              <div className="font-serif text-lg text-ifaqa-plum tabular-nums">Live</div>
+              <div className="text-[#5A6962]">Firestore sync</div>
             </div>
             <div>
-              <div className="font-serif text-lg text-ifaqa-plum tabular-nums">6</div>
-              <div className="text-[#5A6962]">Categories</div>
+              <div className="font-serif text-lg text-ifaqa-plum tabular-nums">Unani</div>
+              <div className="text-[#5A6962]">Apothecary catalog</div>
             </div>
             <div>
               <div className="font-serif text-lg text-ifaqa-plum tabular-nums">INR ₹</div>
@@ -124,7 +101,7 @@ function LoginForm() {
                 Sign in to admin
               </h2>
               <p className="text-sm text-[#5A6962] mt-1">
-                Use your staff email or verified mobile number
+                Sign in with your authorized Firebase staff email and password
               </p>
             </div>
 
@@ -135,52 +112,18 @@ function LoginForm() {
               </div>
             )}
 
-            {/* Segmented Control */}
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-ifaqa-cashmere border border-ifaqa-plum/10 text-xs font-medium">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('credentials');
-                  setLocalError(null);
-                }}
-                className={`h-9 rounded-md transition-colors flex items-center justify-center gap-2 ${
-                  activeTab === 'credentials'
-                    ? 'bg-white text-ifaqa-plum shadow-luxury-card'
-                    : 'text-[#5A6962] hover:text-ifaqa-plum'
-                }`}
-              >
-                <KeyRound className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Email & password</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('otp');
-                  setLocalError(null);
-                }}
-                className={`h-9 rounded-md transition-colors flex items-center justify-center gap-2 ${
-                  activeTab === 'otp'
-                    ? 'bg-white text-ifaqa-plum shadow-luxury-card'
-                    : 'text-[#5A6962] hover:text-ifaqa-plum'
-                }`}
-              >
-                <Phone className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Phone OTP</span>
-              </button>
-            </div>
-
-            {activeTab === 'credentials' && (
-              <form onSubmit={handleCredentialsSubmit} className="space-y-4">
+            <form onSubmit={handleCredentialsSubmit} className="space-y-4">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-ifaqa-plum">
                     Staff email address
                   </label>
                   <input
-                    type="text"
+                    type="email"
                     required
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@ifaqaremedies.com"
+                    placeholder="staff@yourdomain.com"
                     className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-ifaqa-plum/15 text-sm text-ifaqa-plum focus:outline-none focus:border-ifaqa-plum focus:ring-2 focus:ring-ifaqa-plum/15"
                   />
                 </div>
@@ -193,6 +136,7 @@ function LoginForm() {
                     <input
                       type={showPassword ? 'text' : 'password'}
                       required
+                      autoComplete="current-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••••••"
@@ -222,62 +166,9 @@ function LoginForm() {
                   <span>{loading ? 'Signing in...' : 'Sign in to workspace'}</span>
                 </button>
               </form>
-            )}
 
-            {activeTab === 'otp' && (
-              <form onSubmit={handleOtpSubmit} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-ifaqa-plum">
-                    Registered staff mobile
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+919729840336"
-                    className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-ifaqa-plum/15 text-sm font-mono tabular-nums text-ifaqa-plum focus:outline-none focus:border-ifaqa-plum focus:ring-2 focus:ring-ifaqa-plum/15"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-ifaqa-plum">
-                    6-digit verification code
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={6}
-                    required
-                    value={otp}
-                    onChange={(e) => setOtp(e.target.value)}
-                    placeholder="123456"
-                    className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-ifaqa-plum/15 text-sm font-mono tracking-widest tabular-nums text-ifaqa-plum focus:outline-none focus:border-ifaqa-plum focus:ring-2 focus:ring-ifaqa-plum/15"
-                  />
-                  <p className="text-xs text-[#5A6962]">
-                    Local test code: <span className="font-mono text-ifaqa-plum">123456</span>
-                  </p>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full h-11 rounded-lg bg-ifaqa-plum text-ifaqa-linen text-sm font-medium hover:bg-[#165A45] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
-                >
-                  <span>{loading ? 'Verifying...' : 'Verify & sign in'}</span>
-                  <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
-                </button>
-              </form>
-            )}
-
-            <div className="pt-4 border-t border-ifaqa-plum/10 flex items-center justify-between text-xs">
-              <span className="text-[#5A6962]">Demo access</span>
-              <button
-                type="button"
-                onClick={fillChiefHakeemDemo}
-                className="text-ifaqa-plum font-medium hover:text-[#165A45] underline"
-              >
-                Use staff test credentials
-              </button>
+            <div className="pt-4 border-t border-ifaqa-plum/10 text-xs text-[#5A6962]">
+              Protected by Firebase Authentication and Firestore admin role rules.
             </div>
           </div>
         </div>

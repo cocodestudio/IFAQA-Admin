@@ -1,23 +1,34 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { ADMIN_SESSION_COOKIE, verifyAdminSessionValue } from '@/lib/admin-session';
 
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Public paths
-  const publicPaths = ['/login', '/_next', '/favicon.ico', '/images'];
-  const isPublic = publicPaths.some(p => pathname.startsWith(p));
+  const publicPaths = [
+    '/login',
+    '/api/admin/session',
+    '/_next',
+    '/favicon.ico',
+    '/images',
+    '/site.webmanifest',
+  ];
+  const isPublic = publicPaths.some((p) => pathname.startsWith(p));
 
   if (isPublic) {
     return NextResponse.next();
   }
 
-  // Check admin session cookie
-  const sessionCookie = request.cookies.get('ifaqa_admin_session');
+  const sessionCookie = request.cookies.get(ADMIN_SESSION_COOKIE);
+  const valid = await verifyAdminSessionValue(sessionCookie?.value);
 
-  if (!sessionCookie || !sessionCookie.value) {
+  if (!valid) {
     const loginUrl = new URL('/login', request.url);
-    return NextResponse.redirect(loginUrl);
+    const response = NextResponse.redirect(loginUrl);
+    if (sessionCookie) {
+      response.cookies.delete(ADMIN_SESSION_COOKIE);
+    }
+    return response;
   }
 
   return NextResponse.next();
@@ -25,13 +36,6 @@ export function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    /*
-     * Match all request paths except:
-     * - _next/static (static files)
-     * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
-     * - public files (images, etc)
-     */
     '/((?!_next/static|_next/image|favicon.ico|images).*)',
   ],
 };

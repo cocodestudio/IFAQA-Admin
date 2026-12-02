@@ -13,7 +13,8 @@ export type RemedyForm =
   | 'Khamira'
   | 'Kushta'
   | 'Raughan'
-  | 'Marham';
+  | 'Marham'
+  | (string & {});
 
 // --- Botanical Ingredient Interface ---
 export interface HerbalIngredient {
@@ -45,7 +46,7 @@ export interface HerbalRemedy {
   urduName: string;
   romanUrduName: string;
   slug: string;
-  categoryId: AilmentCategoryId;
+  categoryId: AilmentCategoryId | (string & {});
   categoryName: string;
   shortDescription: string;
   longDescription: string;
@@ -57,6 +58,8 @@ export interface HerbalRemedy {
   pricePKR: number;
   comparePricePKR?: number;
   priceUSD: number;
+  freeDelivery?: boolean;
+  deliveryChargePKR?: number;
   stockQuantity: number;
   isAvailable: boolean;
   isFeatured: boolean;

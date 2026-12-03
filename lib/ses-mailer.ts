@@ -190,13 +190,22 @@ export async function sendSesEmail(input: SesEmailInput): Promise<SesSendResult>
       signal: AbortSignal.timeout(4500),
     });
 
-    const resJson = (await res.json().catch(() => ({}))) as {
-      MessageId?: string;
-      message?: string;
-    };
+    const rawText = await res.text().catch(() => '');
+    let resJson: { MessageId?: string; message?: string; Message?: string } = {};
+    try {
+      resJson = rawText ? (JSON.parse(rawText) as typeof resJson) : {};
+    } catch {
+      resJson = {};
+    }
+    const errType = res.headers.get('x-amzn-errortype') || '';
 
     if (!res.ok) {
-      return { sent: false, error: resJson.message || `SES HTTP ${res.status}` };
+      const awsMsg = (resJson.message || resJson.Message || rawText || '').trim().slice(0, 400);
+      const detail = [errType, awsMsg].filter(Boolean).join(': ');
+      return {
+        sent: false,
+        error: detail ? `SES HTTP ${res.status} (${detail})` : `SES HTTP ${res.status}`,
+      };
     }
     return { sent: true, messageId: resJson.MessageId };
   } catch (err) {

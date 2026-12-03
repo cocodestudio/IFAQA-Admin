@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { CustomerOrder } from '@/lib/types';
-import { getOrders, normalizeSearchPhone } from '@/lib/data-service';
+import { getOrders, isUnpaidOnlineOrder, normalizeSearchPhone } from '@/lib/data-service';
 import { formatOrderAmount, formatShortDate, formatShortTime } from '@/lib/formatters';
 import { usePagination } from '@/lib/use-pagination';
 import { DataTable } from '@/components/ui/DataTable';
@@ -20,6 +20,7 @@ const STATUS_TABS: { key: string; label: string }[] = [
   { key: 'dispatched', label: 'Dispatched' },
   { key: 'delivered', label: 'Delivered' },
   { key: 'cancelled', label: 'Cancelled' },
+  { key: 'payment_failed', label: 'Failed attempts' },
 ];
 
 export default function OrdersListPage() {
@@ -50,7 +51,13 @@ export default function OrdersListPage() {
     const normalizedPhone = term ? normalizeSearchPhone(term) : '';
 
     return allOrders.filter((o) => {
-      if (activeTab !== 'all' && o.orderStatus !== activeTab) return false;
+      const unpaidOnline = isUnpaidOnlineOrder(o);
+      if (activeTab === 'payment_failed') {
+        if (!unpaidOnline) return false;
+      } else {
+        if (unpaidOnline) return false;
+        if (activeTab !== 'all' && o.orderStatus !== activeTab) return false;
+      }
       if (!term) return true;
 
       const matchesPhone =
@@ -158,7 +165,11 @@ export default function OrdersListPage() {
                   {o.customerPhone} • {o.shippingAddress?.city}
                 </div>
               </div>
-              <ChamferBadge status={o.orderStatus}>{o.orderStatus}</ChamferBadge>
+              {isUnpaidOnlineOrder(o) ? (
+                <NotchedBadge variant="alert">Payment failed</NotchedBadge>
+              ) : (
+                <ChamferBadge status={o.orderStatus}>{o.orderStatus}</ChamferBadge>
+              )}
             </div>
             <div className="text-xs text-[#3E524A] line-clamp-2">
               {o.items?.map((i) => `${i.quantity}x ${i.name}`).join(', ')}
@@ -240,9 +251,12 @@ export default function OrdersListPage() {
           },
           {
             header: 'Status',
-            accessor: (o) => (
-              <ChamferBadge status={o.orderStatus}>{o.orderStatus}</ChamferBadge>
-            ),
+            accessor: (o) =>
+              isUnpaidOnlineOrder(o) ? (
+                <NotchedBadge variant="alert">Payment failed</NotchedBadge>
+              ) : (
+                <ChamferBadge status={o.orderStatus}>{o.orderStatus}</ChamferBadge>
+              ),
           },
           {
             header: 'Action',

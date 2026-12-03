@@ -1122,6 +1122,7 @@ export async function getCustomers(forceRefresh = false): Promise<CustomerProfil
   }
 
   for (const order of orders) {
+    if (isUnpaidOnlineOrder(order)) continue;
     const phoneKey = normalizeSearchPhone(order.customerPhone);
     let existing = map.get(order.customerId);
     if (!existing && phoneKey) {
@@ -1135,7 +1136,9 @@ export async function getCustomers(forceRefresh = false): Promise<CustomerProfil
 
     if (existing) {
       existing.totalOrdersCount += 1;
-      existing.lifetimeSpend += order.totalAmount || 0;
+      if (order.orderStatus !== 'cancelled') {
+        existing.lifetimeSpend += order.totalAmount || 0;
+      }
       if (new Date(order.createdAt).getTime() > new Date(existing.lastActiveAt).getTime()) {
         existing.lastActiveAt = order.createdAt;
       }
@@ -1189,6 +1192,12 @@ export async function getCustomers(forceRefresh = false): Promise<CustomerProfil
 
 // ==================== DISPENSARY KPIS & ANALYTICS ====================
 
+export function isUnpaidOnlineOrder(
+  order: Pick<CustomerOrder, 'paymentMethod' | 'paymentStatus'>
+): boolean {
+  return order.paymentMethod === 'credit_card' && order.paymentStatus !== 'verified';
+}
+
 export async function getDispensaryKPIs(): Promise<DispensaryKPIs> {
   const [remedies, banners, orders, reviews, tickets, customers, returns] = await Promise.all([
     getRemedies(),
@@ -1203,8 +1212,10 @@ export async function getDispensaryKPIs(): Promise<DispensaryKPIs> {
   const totalRemedies = remedies.length;
   const lowStockRemedies = remedies.filter((r) => r.stockQuantity <= 10 || !r.isAvailable).length;
   const activeBanners = banners.filter((b) => b.isActive).length;
-  const pendingOrders = orders.filter((o) =>
-    ['placed', 'confirmed', 'dispensing'].includes(o.orderStatus)
+  const pendingOrders = orders.filter(
+    (o) =>
+      !isUnpaidOnlineOrder(o) &&
+      ['placed', 'confirmed', 'dispensing'].includes(o.orderStatus)
   ).length;
   const pendingReviews = reviews.filter((r) => !r.approved).length;
   const openTickets = tickets.filter((t) => t.status !== 'Resolved').length;
@@ -1216,7 +1227,7 @@ export async function getDispensaryKPIs(): Promise<DispensaryKPIs> {
   let totalRevenueUSD = 0;
 
   for (const o of orders) {
-    if (o.orderStatus === 'cancelled') continue;
+    if (o.orderStatus === 'cancelled' || isUnpaidOnlineOrder(o)) continue;
     if (o.currency === 'USD') {
       totalRevenueUSD += o.totalAmount;
     } else {
@@ -1249,7 +1260,12 @@ export async function getOrderTrendSeries(days = 7): Promise<OrderTrendPoint[]> 
     const dateKey = dt.toISOString().slice(0, 10);
     const label = dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 
-    const dayOrders = orders.filter((o) => (o.createdAt || '').slice(0, 10) === dateKey && o.orderStatus !== 'cancelled');
+    const dayOrders = orders.filter(
+      (o) =>
+        (o.createdAt || '').slice(0, 10) === dateKey &&
+        o.orderStatus !== 'cancelled' &&
+        !isUnpaidOnlineOrder(o)
+    );
     const revenue = dayOrders.reduce((acc, o) => acc + (o.currency === 'USD' ? o.totalAmount * 84 : o.totalAmount), 0);
 
     points.push({

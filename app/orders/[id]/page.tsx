@@ -261,6 +261,14 @@ export default function OrderDetailPage() {
           onAdvanceStatus={handleAdvanceStatus}
           onCancelOrder={handleCancelOrder}
         />
+        {order.orderStatus === 'cancelled' && order.cancellationReason && (
+          <div className="p-3 rounded-xl border border-red-200 bg-red-50 text-red-900 text-xs">
+            <span className="font-semibold">
+              {order.cancelledBy === 'customer' ? 'Cancelled by Customer:' : 'Cancellation Reason:'}
+            </span>{' '}
+            {order.cancellationReason}
+          </div>
+        )}
         <div className="px-1 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5A6962]">
           {order.customerEmail ? (
             <label className="inline-flex items-center gap-2 cursor-pointer text-ifaqa-plum">

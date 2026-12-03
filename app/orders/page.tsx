@@ -10,7 +10,7 @@ import { DataTable } from '@/components/ui/DataTable';
 import { Pagination } from '@/components/ui/Pagination';
 import { SearchField } from '@/components/ui/SearchField';
 import { ChamferBadge, NotchedBadge } from '@/components/ui/ArchitecturalBadge';
-import { Eye, RefreshCw } from 'lucide-react';
+import { Eye, Mail, RefreshCw } from 'lucide-react';
 
 const STATUS_TABS: { key: string; label: string }[] = [
   { key: 'all', label: 'All orders' },
@@ -28,6 +28,46 @@ export default function OrdersListPage() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
+  const [testingSes, setTestingSes] = useState(false);
+  const [sesBanner, setSesBanner] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleTestSes = async () => {
+    setTestingSes(true);
+    setSesBanner(null);
+    try {
+      const res = await fetch('/api/notifications/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'test_ses' }),
+      });
+      const data = (await res.json()) as {
+        sent?: boolean;
+        messageId?: string;
+        target?: string;
+        region?: string;
+        from?: string;
+        error?: string;
+      };
+      if (data.sent) {
+        setSesBanner({
+          ok: true,
+          text: `AWS SES OK — Test email sent to ${data.target} from ${data.from} (${data.region}) · ID: ${data.messageId || 'ok'}`,
+        });
+      } else {
+        setSesBanner({
+          ok: false,
+          text: `AWS SES Error (${data.region || 'unknown'} / ${data.from || 'unknown'}): ${data.error || `HTTP ${res.status}`}`,
+        });
+      }
+    } catch (err) {
+      setSesBanner({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to reach SES diagnostic endpoint',
+      });
+    } finally {
+      setTestingSes(false);
+    }
+  };
 
   const loadData = async (forceRefresh = false) => {
     setLoading(true);
@@ -107,16 +147,39 @@ export default function OrdersListPage() {
         <p className="text-sm text-[#5A6962]">
           Review incoming orders, verify payment, assign couriers, and track dispatch
         </p>
-        <button
-          type="button"
-          onClick={() => loadData(true)}
-          disabled={loading}
-          className="h-9 px-3 rounded-lg border border-ifaqa-plum/15 bg-white text-xs font-medium text-ifaqa-plum hover:bg-ifaqa-cashmere transition-colors inline-flex items-center gap-1.5 self-start sm:self-auto disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.6} />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={handleTestSes}
+            disabled={testingSes}
+            className="h-9 px-3 rounded-lg border border-ifaqa-plum/15 bg-white text-xs font-medium text-ifaqa-plum hover:bg-ifaqa-cashmere transition-colors inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <Mail className="w-3.5 h-3.5 text-[#5A6962]" strokeWidth={1.6} />
+            <span>{testingSes ? 'Testing SES...' : 'Test SES Email'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => loadData(true)}
+            disabled={loading}
+            className="h-9 px-3 rounded-lg border border-ifaqa-plum/15 bg-white text-xs font-medium text-ifaqa-plum hover:bg-ifaqa-cashmere transition-colors inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.6} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
+
+      {sesBanner && (
+        <div
+          className={`p-3 rounded-xl border text-xs font-mono ${
+            sesBanner.ok
+              ? 'border-[#165A45]/25 bg-[#E8F3EE] text-[#0B2D22]'
+              : 'border-red-200 bg-red-50 text-red-900'
+          }`}
+        >
+          {sesBanner.text}
+        </div>
+      )}
 
       {/* Filter Tabs */}
       <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-ifaqa-cashmere border border-ifaqa-plum/10">

@@ -196,6 +196,9 @@ export interface CustomerOrder {
   courierName?: string;
   adminNotes?: string;
   deliveredAt?: string;
+  cancellationReason?: string;
+  cancelledAt?: string;
+  cancelledBy?: 'customer' | 'admin';
   createdAt: string;
   updatedAt: string;
 }

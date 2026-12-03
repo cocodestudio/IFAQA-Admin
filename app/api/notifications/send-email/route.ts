@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ADMIN_SESSION_COOKIE, verifyAdminSessionValue } from '@/lib/admin-session';
-import { sendOrderStageEmail, sendReturnStageEmail } from '@/lib/ses-mailer';
+import { sendOrderStageEmail, sendReturnStageEmail, sendSesEmail } from '@/lib/ses-mailer';
 import type { CustomerOrder, OrderStatus, ReturnRequestRecord } from '@/lib/types';
 
 export async function POST(request: NextRequest) {
@@ -27,10 +27,30 @@ export async function POST(request: NextRequest) {
           record: ReturnRequestRecord;
           customerEmail?: string;
         }
+      | {
+          kind: 'test_ses';
+          to?: string;
+        }
       | null;
 
     if (!body || !body.kind) {
       return NextResponse.json({ error: 'Invalid notification payload.' }, { status: 400 });
+    }
+
+    if (body.kind === 'test_ses') {
+      const target = (body.to || process.env.EMAIL_REPLY_TO || 'support@ifaqa.in').trim();
+      const result = await sendSesEmail({
+        to: target,
+        subject: 'AWS SES Diagnostic Test — IFAQA Herbal Remedies',
+        html: `<p>Your Amazon SES (${process.env.AWS_SES_REGION || 'us-east-1'}) connection is working properly.</p>`,
+        text: `Your Amazon SES (${process.env.AWS_SES_REGION || 'us-east-1'}) connection is working properly.`,
+      });
+      return NextResponse.json({
+        ...result,
+        target,
+        region: process.env.AWS_SES_REGION || 'us-east-1',
+        from: process.env.EMAIL_FROM_ADDRESS || 'orders@ifaqa.in',
+      });
     }
 
     if (body.kind === 'order_stage') {

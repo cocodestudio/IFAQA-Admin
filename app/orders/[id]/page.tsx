@@ -40,6 +40,32 @@ export default function OrderDetailPage() {
   const [trackingNumber, setTrackingNumber] = useState('');
   const [adminNotes, setAdminNotes] = useState('');
   const [savingNotes, setSavingNotes] = useState(false);
+  const [notifyCustomerEmail, setNotifyCustomerEmail] = useState(true);
+
+  const sendOrderNotificationEmail = async (
+    targetOrder: CustomerOrder,
+    override?: { nextStatus?: OrderStatus; courierName?: string; trackingNumber?: string }
+  ): Promise<boolean> => {
+    if (!notifyCustomerEmail || !targetOrder.customerEmail) return false;
+    try {
+      const res = await fetch('/api/notifications/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'order_stage',
+          order: targetOrder,
+          nextStatus: override?.nextStatus ?? targetOrder.orderStatus,
+          courierName: override?.courierName ?? targetOrder.courierName,
+          trackingNumber: override?.trackingNumber ?? targetOrder.trackingNumber,
+        }),
+      });
+      if (!res.ok) return false;
+      const data = (await res.json()) as { sent?: boolean };
+      return Boolean(data.sent);
+    } catch {
+      return false;
+    }
+  };
 
   const loadOrder = async () => {
     if (!id) return;
@@ -70,7 +96,16 @@ export default function OrderDetailPage() {
     try {
       const updated = await updateOrderStatus(order.id, nextStatus);
       setOrder(updated);
-      setActionSuccess(`Order moved to ${nextStatus}`);
+      const emailed = await sendOrderNotificationEmail(updated, {
+        nextStatus,
+        courierName,
+        trackingNumber,
+      });
+      setActionSuccess(
+        emailed
+          ? `Order moved to ${nextStatus} · Email sent to ${updated.customerEmail}`
+          : `Order moved to ${nextStatus}`
+      );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Status update failed');
     }
@@ -84,7 +119,14 @@ export default function OrderDetailPage() {
     try {
       const updated = await updateOrderStatus(order.id, 'cancelled');
       setOrder(updated);
-      setActionSuccess('Order cancelled');
+      const emailed = await sendOrderNotificationEmail(updated, {
+        nextStatus: 'cancelled',
+      });
+      setActionSuccess(
+        emailed
+          ? `Order cancelled · Notification sent to ${updated.customerEmail}`
+          : 'Order cancelled'
+      );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Cancellation failed');
     }
@@ -116,7 +158,17 @@ export default function OrderDetailPage() {
         adminNotes,
       });
       setOrder(updated);
-      setActionSuccess('Dispatch and tracking details saved');
+      const shouldEmailTracking =
+        Boolean(trackingNumber.trim()) &&
+        ['dispensing', 'dispatched', 'confirmed'].includes(updated.orderStatus);
+      const emailed = shouldEmailTracking
+        ? await sendOrderNotificationEmail(updated, { courierName, trackingNumber })
+        : false;
+      setActionSuccess(
+        emailed
+          ? `Dispatch details saved · Tracking email sent to ${updated.customerEmail}`
+          : 'Dispatch and tracking details saved'
+      );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save details');
     } finally {
@@ -202,13 +254,33 @@ export default function OrderDetailPage() {
         </div>
       )}
 
-      {/* Stage Stepper */}
-      <div className="print:hidden">
+      {/* Stage Stepper + Email Notification Toggle */}
+      <div className="space-y-2 print:hidden">
         <StatusStepper
           currentStatus={order.orderStatus}
           onAdvanceStatus={handleAdvanceStatus}
           onCancelOrder={handleCancelOrder}
         />
+        <div className="px-1 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5A6962]">
+          {order.customerEmail ? (
+            <label className="inline-flex items-center gap-2 cursor-pointer text-ifaqa-plum">
+              <input
+                type="checkbox"
+                checked={notifyCustomerEmail}
+                onChange={(e) => setNotifyCustomerEmail(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#0B2D22]"
+              />
+              <span>
+                Automatically email stage &amp; tracking updates to{' '}
+                <strong className="font-mono">{order.customerEmail}</strong>
+              </span>
+            </label>
+          ) : (
+            <span>
+              No customer email was entered on this order — stage emails skipped.
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Main Detail Grid */}

@@ -4,7 +4,11 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { ReturnRequestRecord, ReturnRequestStatus } from '@/lib/types';
-import { getReturnRequestById, updateReturnRequest } from '@/lib/data-service';
+import {
+  getOrderById,
+  getReturnRequestById,
+  updateReturnRequest,
+} from '@/lib/data-service';
 import { triggerNavigationProgress } from '@/lib/nav-progress';
 import { formatOrderAmount, formatShortDate, formatShortTime } from '@/lib/formatters';
 import { FormInput, FormSelect, FormTextarea } from '@/components/ui/FormInput';
@@ -58,6 +62,9 @@ export default function ReturnRequestDetailPage() {
   const [courierName, setCourierName] = useState('');
   const [pickupTrackingNumber, setPickupTrackingNumber] = useState('');
   const [adminNote, setAdminNote] = useState('');
+  const [customerEmail, setCustomerEmail] = useState<string>('');
+  const [notifyCustomerEmail, setNotifyCustomerEmail] = useState(true);
+  const [emailSentBadge, setEmailSentBadge] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,12 +74,18 @@ export default function ReturnRequestDetailPage() {
     if (!id) return;
     setLoading(true);
     getReturnRequestById(id)
-      .then((rec) => {
+      .then(async (rec) => {
         setRequest(rec);
         setStatus(rec.status);
         setCourierName(rec.courierName || '');
         setPickupTrackingNumber(rec.pickupTrackingNumber || '');
         setAdminNote(rec.adminNote || '');
+        if (rec.customerEmail) {
+          setCustomerEmail(rec.customerEmail);
+        } else if (rec.orderId) {
+          const ord = await getOrderById(rec.orderId).catch(() => null);
+          if (ord?.customerEmail) setCustomerEmail(ord.customerEmail);
+        }
         setError(null);
       })
       .catch((err) => {
@@ -91,6 +104,7 @@ export default function ReturnRequestDetailPage() {
     setSaving(true);
     setError(null);
     setSavedNotice(false);
+    setEmailSentBadge(false);
     try {
       const updated = await updateReturnRequest(request.id, {
         status,
@@ -99,8 +113,29 @@ export default function ReturnRequestDetailPage() {
         adminNote: adminNote.trim() || undefined,
       });
       setRequest(updated);
+
+      if (notifyCustomerEmail && customerEmail) {
+        try {
+          const emailRes = await fetch('/api/notifications/send-email', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              kind: 'return_stage',
+              record: updated,
+              customerEmail,
+            }),
+          });
+          if (emailRes.ok) {
+            const emailData = (await emailRes.json()) as { sent?: boolean };
+            if (emailData.sent) setEmailSentBadge(true);
+          }
+        } catch {
+          // Stage update succeeded; do not fail form on optional email notice
+        }
+      }
+
       setSavedNotice(true);
-      setTimeout(() => setSavedNotice(false), 3000);
+      setTimeout(() => setSavedNotice(false), 4000);
     } catch (err) {
       setError(
         err instanceof Error
@@ -244,8 +279,8 @@ export default function ReturnRequestDetailPage() {
         <div className="p-3.5 rounded-xl border border-[#165A45]/25 bg-[#E8F3EE] text-[#165A45] text-xs flex items-center gap-2.5">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>
-            Stage update saved — customer can now see the updated status live on
-            their My Orders page.
+            Stage update saved — customer can see the updated status live on their My Orders page
+            {emailSentBadge && customerEmail ? ` · Email sent to ${customerEmail}` : '.'}
           </span>
         </div>
       )}
@@ -382,6 +417,24 @@ export default function ReturnRequestDetailPage() {
               value={adminNote}
               onChange={(e) => setAdminNote(e.target.value)}
             />
+
+            {customerEmail ? (
+              <label className="flex items-center gap-2 text-xs text-ifaqa-plum cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={notifyCustomerEmail}
+                  onChange={(e) => setNotifyCustomerEmail(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-[#0B2D22]"
+                />
+                <span>
+                  Send stage update email to <strong className="font-mono">{customerEmail}</strong>
+                </span>
+              </label>
+            ) : (
+              <p className="text-[11px] text-[#5A6962]">
+                Customer email not provided on order — email alert skipped.
+              </p>
+            )}
 
             <div className="flex items-center gap-3 pt-2">
               <button

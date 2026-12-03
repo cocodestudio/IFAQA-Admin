@@ -307,6 +307,7 @@ export interface ReturnRequestRecord {
   customerId: string;
   customerName: string;
   customerPhone: string;
+  customerEmail?: string;
   type: ReturnRequestType;
   status: ReturnRequestStatus;
   reason: string;

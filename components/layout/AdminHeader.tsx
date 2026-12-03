@@ -26,6 +26,8 @@ export function AdminHeader({ onOpenMobileNav }: AdminHeaderProps) {
     if (pathname.includes('/banners/') && pathname.includes('/edit')) return 'Edit banner';
     if (pathname === '/orders') return 'Customer orders';
     if (pathname.startsWith('/orders/')) return 'Order fulfillment';
+    if (pathname === '/returns') return 'Returns & replacements';
+    if (pathname.startsWith('/returns/')) return 'Return / replacement review';
     if (pathname === '/reviews') return 'Product reviews';
     if (pathname === '/customers') return 'Customers';
     if (pathname.startsWith('/customers/')) return 'Customer profile';

@@ -15,6 +15,7 @@ export function AdminLayoutShell({ children }: { children: React.ReactNode }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const isLoginPage = pathname === '/login';
+  const isStandalonePrintPage = /^\/orders\/[^/]+\/print\/?$/.test(pathname || '');
 
   useEffect(() => {
     try {
@@ -67,6 +68,10 @@ export function AdminLayoutShell({ children }: { children: React.ReactNode }) {
         </span>
       </div>
     );
+  }
+
+  if (isStandalonePrintPage) {
+    return <main className="min-h-screen bg-[#FAF8F5] text-ifaqa-plum">{children}</main>;
   }
 
   return (

@@ -140,14 +140,30 @@ select,
   }
 }
 
+.ifaqa-print-only {
+  display: none;
+}
+
 @media print {
   aside,
   header,
   .print\:hidden {
     display: none !important;
   }
-  body {
+  html,
+  body,
+  main,
+  .admin-enter {
     background: #ffffff !important;
     color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: auto !important;
+    min-height: 0 !important;
+    display: block !important;
+    overflow: visible !important;
+  }
+  .ifaqa-print-only {
+    display: block !important;
   }
 }

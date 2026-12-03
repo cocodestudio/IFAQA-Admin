@@ -6,6 +6,7 @@ import {
   CustomerReview,
   SupportTicketRecord,
   CustomerProfile,
+  ReturnRequestRecord,
 } from './types';
 
 class EmptyDispensaryStore {
@@ -15,6 +16,7 @@ class EmptyDispensaryStore {
   private categories: AilmentCategory[] = [];
   private reviews: CustomerReview[] = [];
   private tickets: SupportTicketRecord[] = [];
+  private returnRequests: ReturnRequestRecord[] = [];
   private customers: CustomerProfile[] = [];
   private initialized = false;
 
@@ -157,6 +159,24 @@ class EmptyDispensaryStore {
 
   getCustomers(): CustomerProfile[] {
     return [...this.customers];
+  }
+
+  getReturnRequests(): ReturnRequestRecord[] {
+    return [...this.returnRequests];
+  }
+
+  updateReturnRequest(
+    id: string,
+    updates: Partial<ReturnRequestRecord>
+  ): ReturnRequestRecord {
+    const idx = this.returnRequests.findIndex((r) => r.id === id);
+    if (idx === -1) throw new Error(`NOT_FOUND: Return request ${id}`);
+    this.returnRequests[idx] = {
+      ...this.returnRequests[idx],
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    };
+    return this.returnRequests[idx];
   }
 }
 

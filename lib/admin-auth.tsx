@@ -106,7 +106,7 @@ async function verifyFirebaseAdmin(
 
   if (!hasAdminClaim && !hasAdminDoc) {
     throw new Error(
-      `FIRESTORE_PERMISSION_MISSING: Signed in as ${firebaseUser.email || firebaseUser.uid}, lekin Firestore "admins" collection mein Document ID "${firebaseUser.uid}" nahi mila. Firebase Console -> Firestore Database -> "admins" collection mein exact Document ID "${firebaseUser.uid}" (isActive: true) create karein.`
+      `FIRESTORE_PERMISSION_MISSING: Signed in as ${firebaseUser.email || firebaseUser.uid}, but Document ID "${firebaseUser.uid}" was not found in the Firestore "admins" collection. Create Document ID "${firebaseUser.uid}" (with isActive: true) in Firebase Console -> Firestore Database -> "admins".`
     );
   }
 

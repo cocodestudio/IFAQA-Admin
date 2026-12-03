@@ -12,6 +12,7 @@ import {
   MessageSquareHeart,
   Users,
   LifeBuoy,
+  RotateCcw,
   LogOut,
   X,
   PanelLeftClose,
@@ -45,6 +46,7 @@ export function AdminSidebar({
     totalRevenueUSD: 0,
     pendingReviews: 0,
     openTickets: 0,
+    pendingReturns: 0,
     totalCustomers: 0,
   });
 
@@ -70,6 +72,12 @@ export function AdminSidebar({
           href: '/orders',
           icon: Package,
           badge: kpis.pendingOrders > 0 ? kpis.pendingOrders : null,
+        },
+        {
+          label: 'Returns',
+          href: '/returns',
+          icon: RotateCcw,
+          badge: kpis.pendingReturns && kpis.pendingReturns > 0 ? kpis.pendingReturns : null,
         },
         {
           label: 'Customers',

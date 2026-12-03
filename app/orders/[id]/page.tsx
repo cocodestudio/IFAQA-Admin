@@ -179,14 +179,13 @@ export default function OrderDetailPage() {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => window.print()}
+        <Link
+          href={`/orders/${order.id}/print`}
           className="h-9 px-4 rounded-lg border border-ifaqa-plum/15 bg-white text-xs font-medium text-ifaqa-plum hover:bg-ifaqa-cashmere transition-colors inline-flex items-center gap-2 self-start sm:self-auto"
         >
           <Printer className="w-4 h-4 text-[#5A6962]" strokeWidth={1.5} />
           <span>Print packing slip</span>
-        </button>
+        </Link>
       </div>
 
       {error && (

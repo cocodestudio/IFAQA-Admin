@@ -60,6 +60,9 @@ export interface HerbalRemedy {
   priceUSD: number;
   freeDelivery?: boolean;
   deliveryChargePKR?: number;
+  returnAllowed?: boolean;
+  replacementAllowed?: boolean;
+  returnWindowDays?: number;
   stockQuantity: number;
   isAvailable: boolean;
   isFeatured: boolean;
@@ -134,6 +137,9 @@ export interface OrderItem {
   totalPrice: number;
   image: string;
   size?: string;
+  returnAllowed?: boolean;
+  replacementAllowed?: boolean;
+  returnWindowDays?: number;
 }
 
 // --- Shipping Address Contract ---
@@ -189,6 +195,7 @@ export interface CustomerOrder {
   trackingNumber?: string;
   courierName?: string;
   adminNotes?: string;
+  deliveredAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -268,7 +275,50 @@ export interface DispensaryKPIs {
   totalRevenueUSD: number;
   pendingReviews?: number;
   openTickets?: number;
+  pendingReturns?: number;
   totalCustomers?: number;
+}
+
+// --- Return & Replacement Requests ---
+export type ReturnRequestType = 'return' | 'replacement';
+
+export type ReturnRequestStatus =
+  | 'requested'
+  | 'under_review'
+  | 'approved'
+  | 'pickup_scheduled'
+  | 'picked_up'
+  | 'completed'
+  | 'rejected';
+
+export interface ReturnRequestItem {
+  remedyId: string;
+  sku: string;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+}
+
+export interface ReturnRequestRecord {
+  id: string;
+  requestNumber: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  type: ReturnRequestType;
+  status: ReturnRequestStatus;
+  reason: string;
+  customerNote?: string;
+  items: ReturnRequestItem[];
+  refundAmount: number;
+  currency: 'PKR' | 'USD';
+  adminNote?: string;
+  courierName?: string;
+  pickupTrackingNumber?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface OrderTrendPoint {

@@ -10,6 +10,9 @@ import {
   SupportTicketRecord,
   CustomerProfile,
   OrderTrendPoint,
+  ReturnRequestRecord,
+  ReturnRequestStatus,
+  ReturnRequestType,
 } from './types';
 import { mockStore } from './mock-store';
 import { getFirestoreDb, isMockFallback } from './firebase';
@@ -51,6 +54,7 @@ type CacheKey =
   | 'orders'
   | 'reviews'
   | 'supportTickets'
+  | 'returnRequests'
   | 'customers';
 
 const ADMIN_CACHE_TTL_MS = 15_000;
@@ -336,6 +340,12 @@ export async function createRemedy(data: Partial<HerbalRemedy>): Promise<HerbalR
       data.freeDelivery === true
         ? 0
         : Math.max(0, Math.round(Number(data.deliveryChargePKR) || 0)),
+    returnAllowed: Boolean(data.returnAllowed),
+    replacementAllowed: Boolean(data.replacementAllowed),
+    returnWindowDays:
+      typeof data.returnWindowDays === 'number' && data.returnWindowDays > 0
+        ? Math.min(30, Math.round(data.returnWindowDays))
+        : 7,
     stockQuantity: data.stockQuantity ?? 50,
     isAvailable: data.isAvailable !== false,
     isFeatured: !!data.isFeatured,
@@ -784,18 +794,29 @@ export async function updateOrderStatus(
   const order = await getOrderById(orderId);
   validateStatusTransition(order.orderStatus, nextStatus);
 
+  const now = new Date().toISOString();
+  const patch: Record<string, unknown> = {
+    orderStatus: nextStatus,
+    updatedAt: now,
+  };
+  if (nextStatus === 'delivered' && !order.deliveredAt) {
+    patch.deliveredAt = now;
+  }
+
   const db = getFirestoreDb();
   if (db && !isMockFallback) {
-    await updateDoc(doc(db, 'orders', order.id), {
-      orderStatus: nextStatus,
-      updatedAt: new Date().toISOString(),
-    });
+    await updateDoc(doc(db, 'orders', order.id), patch);
     invalidateAdminCache(['orders', 'customers']);
-    return { ...order, orderStatus: nextStatus, updatedAt: new Date().toISOString() };
+    return {
+      ...order,
+      orderStatus: nextStatus,
+      ...(patch.deliveredAt ? { deliveredAt: String(patch.deliveredAt) } : {}),
+      updatedAt: now,
+    };
   }
 
   invalidateAdminCache(['orders', 'customers']);
-  return mockStore.updateOrder(order.id, { orderStatus: nextStatus });
+  return mockStore.updateOrder(order.id, patch as Partial<CustomerOrder>);
 }
 
 export async function updateOrderPaymentStatus(
@@ -974,6 +995,94 @@ export async function updateSupportTicket(
   invalidateAdminCache(['supportTickets', 'customers']);
 }
 
+// ==================== RETURN & REPLACEMENT REQUESTS SERVICE ====================
+
+export async function getReturnRequests(filter?: {
+  status?: 'all' | ReturnRequestStatus;
+  type?: 'all' | ReturnRequestType;
+  forceRefresh?: boolean;
+}): Promise<ReturnRequestRecord[]> {
+  let requests = await cachedFetch<ReturnRequestRecord[]>(
+    'returnRequests',
+    async () => {
+      let list: ReturnRequestRecord[] = [];
+      const db = getFirestoreDb();
+      if (db && !isMockFallback) {
+        const snap = await getDocs(collection(db, 'returnRequests'));
+        list = snap.docs.map((d) => ({
+          ...(d.data() as ReturnRequestRecord),
+          id: d.id,
+        }));
+      } else {
+        list = mockStore.getReturnRequests();
+      }
+      list.sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      return list;
+    },
+    filter?.forceRefresh
+  );
+
+  if (filter?.status && filter.status !== 'all') {
+    requests = requests.filter((r) => r.status === filter.status);
+  }
+  if (filter?.type && filter.type !== 'all') {
+    requests = requests.filter((r) => r.type === filter.type);
+  }
+  return requests;
+}
+
+export async function getReturnRequestById(
+  id: string
+): Promise<ReturnRequestRecord> {
+  const db = getFirestoreDb();
+  if (db && !isMockFallback) {
+    try {
+      const snap = await getDoc(doc(db, 'returnRequests', id));
+      if (snap.exists()) {
+        return { ...(snap.data() as ReturnRequestRecord), id: snap.id };
+      }
+    } catch (err) {
+      console.warn(`Firestore getReturnRequestById("${id}") notice:`, err);
+    }
+  }
+  const all = await getReturnRequests();
+  const found = all.find((r) => r.id === id);
+  if (!found) {
+    throw new Error(`NOT_FOUND: Return/Replacement request "${id}" does not exist.`);
+  }
+  return found;
+}
+
+export async function updateReturnRequest(
+  id: string,
+  updates: {
+    status?: ReturnRequestStatus;
+    adminNote?: string;
+    courierName?: string;
+    pickupTrackingNumber?: string;
+  }
+): Promise<ReturnRequestRecord> {
+  const existing = await getReturnRequestById(id);
+  const now = new Date().toISOString();
+  const payload = stripUndefined({
+    ...updates,
+    updatedAt: now,
+  });
+
+  const db = getFirestoreDb();
+  if (db && !isMockFallback) {
+    await setDoc(doc(db, 'returnRequests', id), payload, { merge: true });
+    invalidateAdminCache('returnRequests');
+    return { ...existing, ...payload };
+  }
+
+  invalidateAdminCache('returnRequests');
+  return mockStore.updateReturnRequest(id, payload);
+}
+
 // ==================== CUSTOMERS DIRECTORY SERVICE ====================
 
 export async function getCustomers(forceRefresh = false): Promise<CustomerProfile[]> {
@@ -1081,13 +1190,14 @@ export async function getCustomers(forceRefresh = false): Promise<CustomerProfil
 // ==================== DISPENSARY KPIS & ANALYTICS ====================
 
 export async function getDispensaryKPIs(): Promise<DispensaryKPIs> {
-  const [remedies, banners, orders, reviews, tickets, customers] = await Promise.all([
+  const [remedies, banners, orders, reviews, tickets, customers, returns] = await Promise.all([
     getRemedies(),
     getBanners(),
     getOrders(),
     getReviews().catch(() => []),
     getSupportTickets().catch(() => []),
     getCustomers().catch(() => []),
+    getReturnRequests().catch(() => []),
   ]);
 
   const totalRemedies = remedies.length;
@@ -1098,6 +1208,9 @@ export async function getDispensaryKPIs(): Promise<DispensaryKPIs> {
   ).length;
   const pendingReviews = reviews.filter((r) => !r.approved).length;
   const openTickets = tickets.filter((t) => t.status !== 'Resolved').length;
+  const pendingReturns = returns.filter(
+    (r) => r.status !== 'completed' && r.status !== 'rejected'
+  ).length;
 
   let totalRevenuePKR = 0;
   let totalRevenueUSD = 0;
@@ -1120,6 +1233,7 @@ export async function getDispensaryKPIs(): Promise<DispensaryKPIs> {
     totalRevenueUSD,
     pendingReviews,
     openTickets,
+    pendingReturns,
     totalCustomers: customers.length,
   };
 }

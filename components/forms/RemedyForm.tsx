@@ -117,6 +117,12 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
       initialData?.freeDelivery === true
         ? 0
         : Math.max(0, Math.round(Number(initialData?.deliveryChargePKR) || 0)),
+    returnAllowed: Boolean(initialData?.returnAllowed),
+    replacementAllowed: Boolean(initialData?.replacementAllowed),
+    returnWindowDays:
+      typeof initialData?.returnWindowDays === 'number' && initialData.returnWindowDays > 0
+        ? initialData.returnWindowDays
+        : 7,
     stockQuantity: initialData?.stockQuantity ?? 50,
     isAvailable: initialData?.isAvailable !== false,
     isFeatured: !!initialData?.isFeatured,
@@ -1534,13 +1540,72 @@ export function RemedyForm({ initialData, isEdit = false }: RemedyFormProps) {
                         deliveryChargePKR: Math.max(0, Math.round(parseFloat(e.target.value) || 0)),
                       }))
                     }
-                    helperText="Website card & checkout dono par yehi charge dikhega."
+                    helperText="This fee will be displayed on product cards and applied at checkout."
                   />
                 ) : (
                   <p className="text-[11px] text-[#165A45] bg-[#ECFDF5] border border-[#165A45]/15 rounded-md px-2.5 py-1.5">
-                    Website par <strong>FREE delivery</strong> tag aur checkout par ₹0 charge dikhega.
+                    Displays a <strong>FREE delivery</strong> badge on the storefront with ₹0 shipping at checkout.
                   </p>
                 )}
+              </div>
+            </div>
+
+            <div className="space-y-3 pt-3 border-t border-ifaqa-plum/10">
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-ifaqa-plum">
+                  Return &amp; replacement policy
+                </label>
+                <div className="space-y-2 rounded-lg bg-ifaqa-linen/60 border border-ifaqa-plum/10 p-3">
+                  <label className="flex items-center justify-between gap-2 cursor-pointer text-sm text-ifaqa-plum">
+                    <span>Allow Return (Refund)</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(formData.returnAllowed)}
+                      onChange={(e) =>
+                        setFormData({ ...formData, returnAllowed: e.target.checked })
+                      }
+                      className="w-4 h-4 rounded accent-[#0B2D22]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer text-sm text-ifaqa-plum">
+                    <span>Allow Replacement</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(formData.replacementAllowed)}
+                      onChange={(e) =>
+                        setFormData({ ...formData, replacementAllowed: e.target.checked })
+                      }
+                      className="w-4 h-4 rounded accent-[#0B2D22]"
+                    />
+                  </label>
+
+                  {(formData.returnAllowed || formData.replacementAllowed) ? (
+                    <div className="pt-2 border-t border-ifaqa-plum/10">
+                      <FormInput
+                        label="Return / replacement window (days after delivery)"
+                        type="number"
+                        min="1"
+                        max="30"
+                        className="font-mono tabular-nums"
+                        value={formData.returnWindowDays ?? 7}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            returnWindowDays: Math.max(
+                              1,
+                              Math.min(30, parseInt(e.target.value, 10) || 7)
+                            ),
+                          })
+                        }
+                        helperText="The Return / Replacement button stays visible to customers for this many days after delivery."
+                      />
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[#5A6962]">
+                      When both options are turned off, customers will not see Return or Replacement options for this product.
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
 
